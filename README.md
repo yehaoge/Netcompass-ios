@@ -1,10 +1,10 @@
-# NetCompass
+# netcompass
 
 <p align="center">
   <img src="preview%20image/app-icon.png" width="320" alt="NetCompass 预览图">
 </p>
 
-<h1 align="center">NetCompass</h1>
+<h1 align="center">netcompass</h1>
 
 ## 软件介绍/Description
 一款简洁的 iOS 网络测速工具，最高支持 10000 Mbps（10 Gbps）高速网络测试，支持下载、上传、延迟、抖动与丢包检测，带苹果风格指南针、牛眼/管状水平仪，可显示航向、日出日落、太阳当前位置、月出月落月相、黄金时刻、真北磁北磁偏角、海拔、气压、经纬度和位置，支持 IP 和手机号码归属地查询及离线查询，界面干净清爽，无多余干扰，支持在 iOS 15 及以上版本安装。
@@ -444,30 +444,4 @@ A clean network speed test tool for iOS, supporting up to 10000 Mbps (10 Gbps). 
 下载 IPA 后，用 AltStore 或 Sideloadly 签名安装。
 
 Download the IPA and sign it for installation using AltStore or Sideloadly
-
-## 免责与开源声明/Disclaimer & Open Source Notice
-本项目源码公开，免费使用，仅供个人学习、研究使用。
-
-禁止将本项目用于商业及任何违法违规用途。
-
-本软件按现状提供，不提供任何担保。
-
-仓库内测速节点链接收集自公开网络，作者不运营这些节点。
-
-使用本项目代码、测速节点链接产生的全部风险与后果，由使用者自行承担，作者不承担任何责任。
-
-如节点链接涉及侵权，请联系我，核实后及时删除。
-
-This project is source-available and free to use, for personal learning and research only.
-
-Commercial use and illegal use of this project are prohibited.
-
-The software is provided "as is" without any warranty.
-
-Speed test node links in this repository are collected from public sources. The author does not operate these nodes.
-
-All risks and consequences arising from the use of the code or node links shall be borne by the user. 
-The author assumes no liability.
-
-If any link infringes your rights, please contact me and it will be removed after verification.
 

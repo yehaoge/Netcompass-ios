@@ -5927,12 +5927,12 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showUpdate) {
             UpdatePageView(zh: lang.lang == .zh, version: updateVersion, notes: updateNotes,
-                           link: updateURL.isEmpty ? "https://github.com/yehaoge/NetCompass/releases/latest" : updateURL)
+                           link: updateURL.isEmpty ? "https://github.com/yehaoge/netcompass-ios/releases/latest" : updateURL)
         }
     }
 
     private func checkUpdate(manual: Bool = false) {
-        guard let url = URL(string: "https://api.github.com/repos/yehaoge/NetCompass/releases/latest") else { return }
+        guard let url = URL(string: "https://api.github.com/repos/yehaoge/netcompass-ios/releases/latest") else { return }
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.setValue("NetCompass", forHTTPHeaderField: "User-Agent")
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -5957,7 +5957,7 @@ struct ContentView: View {
                 DispatchQueue.main.async {
                     updateVersion = latest
                     updateNotes = obj["body"] as? String ?? ""
-                    updateURL = obj["html_url"] as? String ?? "https://github.com/yehaoge/NetCompass/releases/latest"
+                    updateURL = obj["html_url"] as? String ?? "https://github.com/yehaoge/netcompass-ios/releases/latest"
                     showUpdate = true
                 }
             } else if manual {
@@ -6171,7 +6171,7 @@ struct ContentView: View {
                         Divider()
                         HStack { Text(lang.lang == .zh ? "自动检查更新" : "Auto Check Updates"); Spacer(); Toggle("", isOn: $autoCheckUpdate).labelsHidden().tint(.black) }
                         Divider()
-                        Link(destination: URL(string: "https://github.com/yehaoge/NetCompass")!) { HStack { Text(lang.lang == .zh ? "项目与更新" : "Project & Updates").foregroundColor(.primary); Spacer(); Image(systemName: "chevron.right").foregroundColor(.gray) }.contentShape(Rectangle()) }
+                        Link(destination: URL(string: "https://github.com/yehaoge/netcompass-ios")!) { HStack { Text(lang.lang == .zh ? "项目与更新" : "Project & Updates").foregroundColor(.primary); Spacer(); Image(systemName: "chevron.right").foregroundColor(.gray) }.contentShape(Rectangle()) }
                         Divider()
                         Button { showIntro = true } label: { HStack { Text(lang.lang == .zh ? "查看详细介绍" : "View Detailed Introduction").foregroundColor(.primary); Spacer(); Image(systemName: "chevron.right").foregroundColor(.gray) }.contentShape(Rectangle()) }
                         Divider()

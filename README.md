@@ -1,7 +1,7 @@
 # NetCompass
 
 <p align="center">
-  <img src="preview%20image/57D36BA7-00A7-4B03-B85C-37ECF8B680C6.png" width="320" alt="NetCompass 预览图">
+  <img src="preview%20image/app-icon.png" width="320" alt="NetCompass 预览图">
 </p>
 
 <h1 align="center">NetCompass</h1>

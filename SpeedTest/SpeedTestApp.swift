@@ -24,6 +24,102 @@ import Darwin
 import CoreFoundation
 import SafariServices
 
+import MapKit
+
+struct MapPin: Identifiable { let id = UUID(); let coordinate: CLLocationCoordinate2D }
+
+struct MapPageView: View {
+    @ObservedObject var lang: LangStore
+    @State private var region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 39.9042, longitude: 116.4074), span: MKCoordinateSpan(latitudeDelta: 0.08, longitudeDelta: 0.08))
+    @State private var pin: MapPin? = nil
+    @State private var query = ""
+    @State private var message = ""
+    private let locationManager = CLLocationManager()
+    var body: some View {
+        ZStack(alignment: .top) {
+            Map(coordinateRegion: $region, showsUserLocation: true, annotationItems: pin.map { [$0] } ?? []) { item in
+                MapAnnotation(coordinate: item.coordinate) {
+                    Image(systemName: "mappin.circle.fill").font(.system(size: 38)).foregroundColor(.red)
+                        .background(Circle().fill(Color.white).frame(width: 24, height: 24))
+                }
+            }
+            .ignoresSafeArea()
+            .onTapGesture { }
+            VStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass").foregroundColor(.gray)
+                    TextField(lang.lang == .zh ? "搜索地点或经纬度" : "Search place or coordinates", text: $query, onCommit: search)
+                        .autocapitalization(.none).disableAutocorrection(true)
+                    Button(lang.lang == .zh ? "搜索" : "Search") { search() }.font(.headline)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 13)
+                .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.94)))
+                .shadow(color: Color.black.opacity(0.12), radius: 12, x: 0, y: 4)
+                Spacer()
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(lang.lang == .zh ? "选个位置" : "Pick a place").font(.title3.bold())
+                    Text(message.isEmpty ? (lang.lang == .zh ? "搜索地点或经纬度，蓝点是你的位置" : "Search a place or coordinates. Blue dot is you.") : message)
+                        .font(.subheadline).foregroundColor(.gray)
+                    HStack(spacing: 12) {
+                        Button { locateMe() } label: {
+                            Text(lang.lang == .zh ? "定位到我" : "Locate me").font(.headline).foregroundColor(.white)
+                                .frame(maxWidth: .infinity).padding(.vertical, 14)
+                                .background(RoundedRectangle(cornerRadius: 26).fill(Color.blue))
+                        }
+                        Button { copyPin() } label: {
+                            Text(lang.lang == .zh ? "复制坐标" : "Copy coordinates").font(.headline).foregroundColor(.blue)
+                                .frame(maxWidth: .infinity).padding(.vertical, 14)
+                                .background(RoundedRectangle(cornerRadius: 26).fill(Color.blue.opacity(0.12)))
+                        }
+                    }
+                }
+                .padding(18)
+                .background(RoundedRectangle(cornerRadius: 28).fill(Color.white.opacity(0.95)))
+                .shadow(color: Color.black.opacity(0.12), radius: 16, x: 0, y: 6)
+            }
+            .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 86)
+        }
+        .onAppear { locationManager.requestWhenInUseAuthorization(); locateMe() }
+    }
+    func locateMe() {
+        if let loc = locationManager.location {
+            region = MKCoordinateRegion(center: loc.coordinate, span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03))
+        }
+    }
+    func copyPin() {
+        let c = pin?.coordinate ?? region.center
+        UIPasteboard.general.string = String(format: "%.6f, %.6f", c.latitude, c.longitude)
+        message = (lang.lang == .zh ? "已复制 " : "Copied ") + String(format: "%.6f, %.6f", c.latitude, c.longitude)
+    }
+    func search() {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return }
+        let parts = text.replacingOccurrences(of: "，", with: ",").split(separator: ",")
+        if parts.count == 2, let lat = Double(parts[0].trimmingCharacters(in: .whitespaces)), let lon = Double(parts[1].trimmingCharacters(in: .whitespaces)), abs(lat) <= 90, abs(lon) <= 180 {
+            let c = CLLocationCoordinate2D(latitude: lat, longitude: lon)
+            pin = MapPin(coordinate: c)
+            region = MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03))
+            message = String(format: "%.6f, %.6f", lat, lon)
+            return
+        }
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = text
+        request.region = region
+        MKLocalSearch(request: request).start { response, _ in
+            DispatchQueue.main.async {
+                if let item = response?.mapItems.first {
+                    let c = item.placemark.coordinate
+                    pin = MapPin(coordinate: c)
+                    region = MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03))
+                    message = item.name ?? text
+                } else {
+                    message = lang.lang == .zh ? "没找到" : "Not found"
+                }
+            }
+        }
+    }
+}
+
 // MARK: - App 入口
 
 @main
@@ -391,7 +487,7 @@ final class LanguageManager: ObservableObject {
     ]
 }
 
-// MARK: - 测速单位（Mbps / MB/s）
+
 
 enum SpeedUnit: String, CaseIterable, Identifiable {
     case mbps
@@ -406,7 +502,7 @@ enum SpeedUnit: String, CaseIterable, Identifiable {
         }
     }
 
-    // 内部数据统一存 Mbps，显示时换算（1 MB/s = 8 Mbps）
+
     func convert(_ mbps: Double) -> Double {
         switch self {
         case .mbps: return mbps
@@ -415,7 +511,7 @@ enum SpeedUnit: String, CaseIterable, Identifiable {
     }
 }
 
-// MARK: - 测速节点（全球多节点 / 国内华为云镜像）
+
 
 enum SpeedNode: String, CaseIterable, Identifiable {
     case chinaAuto
@@ -5017,11 +5113,11 @@ struct IQ7: View {
         failed = false
         defer { querying = false }
 
-        if lang.lang == .zh, let off = await IPR7.lookup(ip), off.0 == "中国" {
-            var rows: [(String, String)] = [("IP", ip)]
-            let parts = [off.0, off.1, off.2].filter { !$0.isEmpty && $0 != "0" }
-            rows.append((t(.ipLocation), parts.joined(separator: " · ")))
-            if !off.3.isEmpty && off.3 != "0" {
+        if lang.lang == .zh, let off = await IPR7.lookup(ip), off.0 == NCVault.s(16210) {
+            var rows: [(String, String)] = [(NCVault.s(16211), ip)]
+            let parts = [off.0, off.1, off.2].filter { !$0.isEmpty && $0 != NCVault.s(16212) }
+            rows.append((t(.ipLocation), parts.joined(separator: NCVault.s(16213))))
+            if !off.3.isEmpty && off.3 != NCVault.s(16212) {
                 rows.append((t(.isp), off.3))
             }
             result = rows
@@ -5031,8 +5127,8 @@ struct IQ7: View {
         if lang.lang == .zh, let cnURL = URL(string: NCVault.f(16208, ["\(encoded)"])),
            let (cnData, _) = try? await URLSession.shared.data(from: cnURL),
            let cnObj = try? JSONSerialization.jsonObject(with: cnData) as? [String: Any],
-           let d = cnObj["data"] as? [String: Any],
-           let country = d["country"] as? String, !country.isEmpty {
+           let d = cnObj[NCVault.s(16214)] as? [String: Any],
+           let country = d[NCVault.s(16215)] as? String, !country.isEmpty {
             var rows: [(String, String)] = [("IP", ip)]
             let parts = [d["country"], d["province"], d["city"]]
                 .compactMap { $0 as? String }
@@ -5111,25 +5207,25 @@ struct IQ7: View {
             let digits = number.filter { $0.isNumber }
             let body = number.hasPrefix("00") ? String(digits.dropFirst(2)) : digits
             let codes: [(String, String, String)] = [
-                (NCVault.s(16210), NCVault.s(16211), NCVault.s(16212)), (NCVault.s(16213), NCVault.s(16214), NCVault.s(16215)),
-                (NCVault.s(16216), NCVault.s(16217), NCVault.s(16218)), (NCVault.s(16219), NCVault.s(16220), NCVault.s(16221)),
-                (NCVault.s(16222), NCVault.s(16223), NCVault.s(16224)), (NCVault.s(16225), NCVault.s(16226), NCVault.s(16227)),
-                (NCVault.s(16228), NCVault.s(16229), NCVault.s(16230)), (NCVault.s(16231), NCVault.s(16232), NCVault.s(16233)),
-                (NCVault.s(16234), NCVault.s(16235), NCVault.s(16236)), (NCVault.s(16237), NCVault.s(16238), NCVault.s(16239)),
-                (NCVault.s(16240), NCVault.s(16241), NCVault.s(16242)), (NCVault.s(16243), NCVault.s(16244), NCVault.s(16245)),
-                (NCVault.s(16246), NCVault.s(16247), NCVault.s(16248)), (NCVault.s(16249), NCVault.s(16250), NCVault.s(16251)),
-                (NCVault.s(16252), NCVault.s(16253), NCVault.s(16254)), (NCVault.s(16255), NCVault.s(16256), NCVault.s(16257)),
-                (NCVault.s(16258), NCVault.s(16259), NCVault.s(16260)), (NCVault.s(16261), NCVault.s(16262), NCVault.s(16263)),
-                (NCVault.s(16264), NCVault.s(16265), NCVault.s(16266)), (NCVault.s(16267), NCVault.s(16268), NCVault.s(16269)),
-                (NCVault.s(16270), NCVault.s(16271), NCVault.s(16272)), (NCVault.s(16273), NCVault.s(16274), NCVault.s(16275)),
-                (NCVault.s(16276), NCVault.s(16277), NCVault.s(16278)), (NCVault.s(16279), NCVault.s(16280), NCVault.s(16281)),
-                (NCVault.s(16282), NCVault.s(16283), NCVault.s(16284)), (NCVault.s(16285), NCVault.s(16286), NCVault.s(16287)),
-                (NCVault.s(16288), NCVault.s(16289), NCVault.s(16290)), (NCVault.s(16291), NCVault.s(16292), NCVault.s(16293)),
-                (NCVault.s(16294), NCVault.s(16295), NCVault.s(16296)), (NCVault.s(16297), NCVault.s(16298), NCVault.s(16299)),
+                ("852", "中国香港", "Hong Kong"), ("853", "中国澳门", "Macau"),
+                ("886", "中国台湾", "Taiwan"), ("86", "中国", "China"),
+                ("1", "美国 / 加拿大", "USA / Canada"), ("44", "英国", "United Kingdom"),
+                ("81", "日本", "Japan"), ("82", "韩国", "South Korea"),
+                ("65", "新加坡", "Singapore"), ("60", "马来西亚", "Malaysia"),
+                ("66", "泰国", "Thailand"), ("84", "越南", "Vietnam"),
+                ("63", "菲律宾", "Philippines"), ("62", "印度尼西亚", "Indonesia"),
+                ("91", "印度", "India"), ("61", "澳大利亚", "Australia"),
+                ("64", "新西兰", "New Zealand"), ("49", "德国", "Germany"),
+                ("33", "法国", "France"), ("39", "意大利", "Italy"),
+                ("34", "西班牙", "Spain"), ("31", "荷兰", "Netherlands"),
+                ("41", "瑞士", "Switzerland"), ("46", "瑞典", "Sweden"),
+                ("7", "俄罗斯", "Russia"), ("971", "阿联酋", "UAE"),
+                ("966", "沙特阿拉伯", "Saudi Arabia"), ("90", "土耳其", "Turkey"),
+                ("55", "巴西", "Brazil"), ("52", "墨西哥", "Mexico"),
             ]
 
-            if body.hasPrefix(NCVault.s(16222)), body.count == 11,
-               let usURL = URL(string: NCVault.f(16300, ["\(String(body.dropFirst()))"])),
+            if body.hasPrefix("1"), body.count == 11,
+               let usURL = URL(string: NCVault.f(16216, ["\(String(body.dropFirst()))"])),
                let (usData, _) = try? await URLSession.shared.data(from: usURL),
                let usObj = try? JSONSerialization.jsonObject(with: usData) as? [String: Any],
                let loc = usObj["location"] as? [String: Any] {
@@ -5159,7 +5255,7 @@ struct IQ7: View {
         }
         guard let domesticNumber, domesticNumber.count >= 7,
               domesticNumber.allSatisfy({ $0.isNumber }),
-              let url = URL(string: NCVault.f(16301, ["\(domesticNumber)"])) else {
+              let url = URL(string: NCVault.f(16217, ["\(domesticNumber)"])) else {
             phoneFailed = true
             phoneResult = []
             return
@@ -5214,7 +5310,7 @@ struct IQ7: View {
             phoneDataCache = data
             return
         }
-        guard let url = URL(string: NCVault.s(16302)),
+        guard let url = URL(string: NCVault.s(16218)),
               let (data, _) = try? await URLSession.shared.data(from: url),
               data.count > 100000 else { return }
         phoneDataCache = data
@@ -5275,7 +5371,7 @@ enum IPR7 {
             cache = data
             return
         }
-        guard let url = URL(string: NCVault.s(16303)),
+        guard let url = URL(string: NCVault.s(16219)),
               let (data, _) = try? await URLSession.shared.data(from: url),
               data.count > 1000000 else { return }
         cache = data
@@ -5381,7 +5477,7 @@ extension View {
 enum GN7 {
     static var cities: [(lat: Double, lon: Double, zh: String, en: String, cc: String)] = []
     static var loading = false
-    static let ec7 = NCVault.s(16304)
+    static let ec7 = NCVault.s(16220)
     static func le7() {
         if !cities.isEmpty { return }
         var arr: [(Double, Double, String, String, String)] = []
@@ -5399,7 +5495,7 @@ enum GN7 {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let file = docs.appendingPathComponent("cities5000.txt")
         if let data = try? Data(contentsOf: file), data.count > 1000000 { parse(data); loading = false; return }
-        guard let url = URL(string: NCVault.s(16305)) else { loading = false; return }
+        guard let url = URL(string: NCVault.s(16221)) else { loading = false; return }
         URLSession.shared.dataTask(with: url) { data, _, _ in
             guard let data = data, let txt = unzip(data) else { loading = false; return }
             try? txt.write(to: file)
@@ -5499,9 +5595,9 @@ final class CM7: NSObject, ObservableObject, CLLocationManagerDelegate { static 
     private let manager = CLLocationManager()
     override init() { super.init(); manager.delegate = self; manager.headingFilter = 0.1; manager.desiredAccuracy = kCLLocationAccuracyBest; manager.distanceFilter = kCLDistanceFilterNone }
     func start() { GN7.load(); if islandTimer == nil { islandTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in if !(UserDefaults.standard.string(forKey: "quake.island") ?? "").isEmpty { let c = UserDefaults.standard.integer(forKey: "quake.countdown"); if c == 0 { AudioServicesPlayAlertSound(kSystemSoundID_Vibrate) }; if c > 0 { UserDefaults.standard.set(c - 1, forKey: "quake.countdown"); AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); if c - 1 == 0 { QuakeSound.shared.play() } } }; self?.pushIsland() } }; if UserDefaults.standard.bool(forKey: "feature.dynamicIsland") { manager.requestAlwaysAuthorization(); manager.allowsBackgroundLocationUpdates = true; manager.pausesLocationUpdatesAutomatically = false } else { manager.requestWhenInUseAuthorization() }; manager.startUpdatingLocation(); manager.startUpdatingHeading(); if CMAltimeter.isRelativeAltitudeAvailable() { altimeter.startRelativeAltitudeUpdates(to: .main) { [weak self] d, _ in if let d = d { self?.pressure = d.pressure.doubleValue * 10 } } }; if motion.isDeviceMotionAvailable { motion.deviceMotionUpdateInterval = 0.05; motion.startDeviceMotionUpdates(to: .main) { [weak self] d, _ in guard let self = self, let d = d else { return }; let g = d.gravity; self.tiltX = g.x; self.tiltY = g.y; self.tiltAngle = atan2(sqrt(g.x*g.x+g.y*g.y), -g.z) * 180 / .pi } } }
-    func fw7(_ c: CLLocationCoordinate2D) { let inChina = c.latitude > 18 && c.latitude < 54 && c.longitude > 73 && c.longitude < 135; if inChina && place != "—" { lastWeatherFetch = Date(); fw9(); fw8(c); return }; if !weatherText.isEmpty && Date().timeIntervalSince(lastWeatherFetch) < 600 { return }; if Date().timeIntervalSince(lastWeatherFetch) < 30 { return }; lastWeatherFetch = Date(); guard let url = URL(string: NCVault.f(16306, ["\(c.latitude)", "\(c.longitude)"])) else { return }; URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cur = obj["current"] as? [String: Any], let temp = cur["temperature_2m"] as? Double, let code = cur["weather_code"] as? Int else { return }; let hum = cur["relative_humidity_2m"] as? Double ?? 0; let rain = cur["precipitation"] as? Double ?? 0; let wd = cur["wind_direction_10m"] as? Double ?? 0; let ws = cur["wind_speed_10m"] as? Double ?? 0; let wg = cur["wind_gusts_10m"] as? Double ?? 0; DispatchQueue.main.async { self?.windSpeed = ws; self?.windDir = wd; self?.windGust = wg }; let dirs = ["北","东北","东","东南","南","西南","西","西北"]; let wdir = dirs[Int((wd + 22.5) / 45) % 8] + "风"; DispatchQueue.main.async { let name = code == 0 ? "晴" : code <= 2 ? "多云" : code == 3 ? "阴" : code >= 71 && code <= 86 ? "雪" : code >= 51 ? "雨" : "多云"; self?.weatherDetail = "湿度 \(Int(hum))%\n\(wdir)\n降水量 \(Int(rain > 9000 ? 0 : rain))mm"; self?.weatherText = "\(name) \(Int(temp.rounded()))°"; self?.weatherIcon = name == "晴" ? "sun.max.fill" : name == "雨" ? "cloud.rain.fill" : name == "雪" ? "cloud.snow.fill" : name == "阴" ? "cloud.fill" : "cloud.sun.fill" } }.resume() }
-    func fw8(_ c: CLLocationCoordinate2D) { if Date().timeIntervalSince(lastWindFetch) < (windSpeed == 0 && windDir == 0 ? 30 : 600) { return }; lastWindFetch = Date(); if aqi < 0 { let cached = UserDefaults.standard.double(forKey: "cachedAQI"); if cached > 0 { aqi = cached } }; if weatherText.isEmpty, let wt = UserDefaults.standard.string(forKey: "cachedWeatherText"), let wd = UserDefaults.standard.string(forKey: "cachedWeatherDetail") { weatherText = wt; weatherDetail = wd; weatherIcon = UserDefaults.standard.string(forKey: "cachedWeatherIcon") ?? "cloud.sun.fill" }; guard let url = URL(string: NCVault.f(16307, ["\(c.latitude)", "\(c.longitude)"])) else { return }; URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cur = obj["current"] as? [String: Any] else { return }; DispatchQueue.main.async { self?.windDir = (cur["wind_direction_10m"] as? NSNumber)?.doubleValue ?? 0; self?.windSpeed = (cur["wind_speed_10m"] as? NSNumber)?.doubleValue ?? 0; self?.windGust = (cur["wind_gusts_10m"] as? NSNumber)?.doubleValue ?? 0; self?.feelsLike = (cur["apparent_temperature"] as? NSNumber)?.doubleValue ?? -999; if let hourly = obj["hourly"] as? [String: Any], let uvs = (hourly["uv_index"] as? [NSNumber])?.map { $0.doubleValue } { let h = Calendar.current.component(.hour, from: Date()); if h < uvs.count { self?.uvIndex = uvs[h] } } } }.resume(); let inChina = c.latitude >= 18 && c.latitude <= 54 && c.longitude >= 73 && c.longitude <= 135; if !inChina, let aqurl = URL(string: NCVault.f(16308, ["\(c.latitude)", "\(c.longitude)"])) { URLSession.shared.dataTask(with: aqurl) { [weak self] data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cur = obj["current"] as? [String: Any], let aq = cur["us_aqi"] as? Double else { return }; DispatchQueue.main.async { self?.aqi = aq; UserDefaults.standard.set(aq, forKey: "cachedAQI") } }.resume() }; if inChina, let aurl = URL(string: NCVault.s(16309)) { URLSession.shared.dataTask(with: aurl) { [weak self] data, _, _ in guard let data = data, let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }; var best: Double = -1; var bd = 1e9; for it in arr { if let la = Double(it["Latitude"] as? String ?? ""), let lo = Double(it["Longitude"] as? String ?? ""), let aq = Double(it["AQI"] as? String ?? "") { let d = (la-c.latitude)*(la-c.latitude)+(lo-c.longitude)*(lo-c.longitude); if d < bd { bd = d; best = aq } } }; DispatchQueue.main.async { if best >= 0 { self?.aqi = best; UserDefaults.standard.set(best, forKey: "cachedAQI") } } }.resume() } }
-    func fw9() { let placeText = place; if let cached = UserDefaults.standard.string(forKey: "nmcStation"), UserDefaults.standard.string(forKey: "nmcPlace") == placeText, let wURL = URL(string: NCVault.f(16310, ["\(cached)"])) { URLSession.shared.dataTask(with: wURL) { [weak self] d3, _, _ in guard let d3 = d3, let o = try? JSONSerialization.jsonObject(with: d3) as? [String: Any], let data = o["data"] as? [String: Any], let real = data["real"] as? [String: Any], let rw = real["weather"] as? [String: Any], let temp = rw["temperature"] as? Double, let predict = data["predict"] as? [String: Any], let detail = predict["detail"] as? [[String: Any]], let first = detail.first, let day = first["day"] as? [String: Any], let w = day["weather"] as? [String: Any], let info = w["info"] as? String, let hum = rw["humidity"] as? Double, let rain = rw["rain"] as? Double, let wind = real["wind"] as? [String: Any], let direct = wind["direct"] as? String, let power = wind["power"] as? String else { return }; DispatchQueue.main.async { self?.weatherDetail = "湿度 \(Int(hum))%\n\(direct.contains("9999") ? "无风向" : direct) \(power)\n降水量 \(Int(rain > 9000 ? 0 : rain))mm"; self?.weatherText = "\(info.contains("9999") ? "多云" : info) \(Int(temp.rounded()))°"; UserDefaults.standard.set(self?.weatherText, forKey: "cachedWeatherText"); UserDefaults.standard.set(self?.weatherDetail, forKey: "cachedWeatherDetail"); self?.weatherIcon = info.contains("雨") ? "cloud.rain.fill" : info.contains("雪") ? "cloud.snow.fill" : info.contains("晴") ? "sun.max.fill" : info.contains("阴") ? "cloud.fill" : "cloud.sun.fill" } }.resume(); return }; guard let pURL = URL(string: NCVault.s(16311)) else { return }; URLSession.shared.dataTask(with: pURL) { [weak self] d, _, _ in guard let d = d, let provs = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]], let prov = provs.first(where: { placeText.contains(($0["name"] as? String ?? "").replacingOccurrences(of: "省", with: "")) }), let pCode = prov["code"] as? String, let cURL = URL(string: NCVault.f(16312, ["\(pCode)"])) else { return }; URLSession.shared.dataTask(with: cURL) { [weak self] d2, _, _ in guard let d2 = d2, let cities = try? JSONSerialization.jsonObject(with: d2) as? [[String: Any]], let city = cities.first(where: { placeText.contains($0["city"] as? String ?? "___") }), let code = city["code"] as? String, let wURL = URL(string: NCVault.f(16310, ["\(code)"])) else { return }; UserDefaults.standard.set(code, forKey: "nmcStation"); UserDefaults.standard.set(placeText, forKey: "nmcPlace"); URLSession.shared.dataTask(with: wURL) { [weak self] d3, _, _ in guard let d3 = d3, let o = try? JSONSerialization.jsonObject(with: d3) as? [String: Any], let data = o["data"] as? [String: Any], let real = data["real"] as? [String: Any], let rw = real["weather"] as? [String: Any], let temp = rw["temperature"] as? Double, let predict = data["predict"] as? [String: Any], let detail = predict["detail"] as? [[String: Any]], let first = detail.first, let day = first["day"] as? [String: Any], let w = day["weather"] as? [String: Any], let info = w["info"] as? String, let hum = rw["humidity"] as? Double, let rain = rw["rain"] as? Double, let wind = real["wind"] as? [String: Any], let direct = wind["direct"] as? String, let power = wind["power"] as? String else { return }; DispatchQueue.main.async { self?.weatherDetail = "湿度 \(Int(hum))%\n\(direct.contains("9999") ? "无风向" : direct) \(power)\n降水量 \(Int(rain > 9000 ? 0 : rain))mm"; self?.weatherText = "\(info.contains("9999") ? "多云" : info) \(Int(temp.rounded()))°"; UserDefaults.standard.set(self?.weatherText, forKey: "cachedWeatherText"); UserDefaults.standard.set(self?.weatherDetail, forKey: "cachedWeatherDetail"); self?.weatherIcon = info.contains("雨") ? "cloud.rain.fill" : info.contains("雪") ? "cloud.snow.fill" : info.contains("晴") ? "sun.max.fill" : info.contains("阴") ? "cloud.fill" : "cloud.sun.fill" } }.resume() }.resume() }.resume() }
+    func fw7(_ c: CLLocationCoordinate2D) { let inChina = c.latitude > 18 && c.latitude < 54 && c.longitude > 73 && c.longitude < 135; if inChina && place != "—" { lastWeatherFetch = Date(); fw9(); fw8(c); return }; if !weatherText.isEmpty && Date().timeIntervalSince(lastWeatherFetch) < 600 { return }; if Date().timeIntervalSince(lastWeatherFetch) < 30 { return }; lastWeatherFetch = Date(); guard let url = URL(string: NCVault.f(16222, ["\(c.latitude)", "\(c.longitude)"])) else { return }; URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cur = obj["current"] as? [String: Any], let temp = cur["temperature_2m"] as? Double, let code = cur["weather_code"] as? Int else { return }; let hum = cur["relative_humidity_2m"] as? Double ?? 0; let rain = cur["precipitation"] as? Double ?? 0; let wd = cur["wind_direction_10m"] as? Double ?? 0; let ws = cur["wind_speed_10m"] as? Double ?? 0; let wg = cur["wind_gusts_10m"] as? Double ?? 0; DispatchQueue.main.async { self?.windSpeed = ws; self?.windDir = wd; self?.windGust = wg }; let dirs = ["北","东北","东","东南","南","西南","西","西北"]; let wdir = dirs[Int((wd + 22.5) / 45) % 8] + "风"; DispatchQueue.main.async { let name = code == 0 ? "晴" : code <= 2 ? "多云" : code == 3 ? "阴" : code >= 71 && code <= 86 ? "雪" : code >= 51 ? "雨" : "多云"; self?.weatherDetail = "湿度 \(Int(hum))%\n\(wdir)\n降水量 \(Int(rain > 9000 ? 0 : rain))mm"; self?.weatherText = "\(name) \(Int(temp.rounded()))°"; self?.weatherIcon = name == "晴" ? "sun.max.fill" : name == "雨" ? "cloud.rain.fill" : name == "雪" ? "cloud.snow.fill" : name == "阴" ? "cloud.fill" : "cloud.sun.fill" } }.resume() }
+    func fw8(_ c: CLLocationCoordinate2D) { if Date().timeIntervalSince(lastWindFetch) < (windSpeed == 0 && windDir == 0 ? 30 : 600) { return }; lastWindFetch = Date(); if aqi < 0 { let cached = UserDefaults.standard.double(forKey: "cachedAQI"); if cached > 0 { aqi = cached } }; if weatherText.isEmpty, let wt = UserDefaults.standard.string(forKey: "cachedWeatherText"), let wd = UserDefaults.standard.string(forKey: "cachedWeatherDetail") { weatherText = wt; weatherDetail = wd; weatherIcon = UserDefaults.standard.string(forKey: "cachedWeatherIcon") ?? "cloud.sun.fill" }; guard let url = URL(string: NCVault.f(16223, ["\(c.latitude)", "\(c.longitude)"])) else { return }; URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cur = obj["current"] as? [String: Any] else { return }; DispatchQueue.main.async { self?.windDir = (cur["wind_direction_10m"] as? NSNumber)?.doubleValue ?? 0; self?.windSpeed = (cur["wind_speed_10m"] as? NSNumber)?.doubleValue ?? 0; self?.windGust = (cur["wind_gusts_10m"] as? NSNumber)?.doubleValue ?? 0; self?.feelsLike = (cur["apparent_temperature"] as? NSNumber)?.doubleValue ?? -999; if let hourly = obj["hourly"] as? [String: Any], let uvs = (hourly["uv_index"] as? [NSNumber])?.map { $0.doubleValue } { let h = Calendar.current.component(.hour, from: Date()); if h < uvs.count { self?.uvIndex = uvs[h] } } } }.resume(); let inChina = c.latitude >= 18 && c.latitude <= 54 && c.longitude >= 73 && c.longitude <= 135; if !inChina, let aqurl = URL(string: NCVault.f(16224, ["\(c.latitude)", "\(c.longitude)"])) { URLSession.shared.dataTask(with: aqurl) { [weak self] data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cur = obj["current"] as? [String: Any], let aq = cur["us_aqi"] as? Double else { return }; DispatchQueue.main.async { self?.aqi = aq; UserDefaults.standard.set(aq, forKey: "cachedAQI") } }.resume() }; if inChina, let aurl = URL(string: NCVault.s(16225)) { URLSession.shared.dataTask(with: aurl) { [weak self] data, _, _ in guard let data = data, let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }; var best: Double = -1; var bd = 1e9; for it in arr { if let la = Double(it["Latitude"] as? String ?? ""), let lo = Double(it["Longitude"] as? String ?? ""), let aq = Double(it["AQI"] as? String ?? "") { let d = (la-c.latitude)*(la-c.latitude)+(lo-c.longitude)*(lo-c.longitude); if d < bd { bd = d; best = aq } } }; DispatchQueue.main.async { if best >= 0 { self?.aqi = best; UserDefaults.standard.set(best, forKey: "cachedAQI") } } }.resume() } }
+    func fw9() { let placeText = place; if let cached = UserDefaults.standard.string(forKey: "nmcStation"), UserDefaults.standard.string(forKey: "nmcPlace") == placeText, let wURL = URL(string: NCVault.f(16226, ["\(cached)"])) { URLSession.shared.dataTask(with: wURL) { [weak self] d3, _, _ in guard let d3 = d3, let o = try? JSONSerialization.jsonObject(with: d3) as? [String: Any], let data = o["data"] as? [String: Any], let real = data["real"] as? [String: Any], let rw = real["weather"] as? [String: Any], let temp = rw["temperature"] as? Double, let predict = data["predict"] as? [String: Any], let detail = predict["detail"] as? [[String: Any]], let first = detail.first, let day = first["day"] as? [String: Any], let w = day["weather"] as? [String: Any], let info = w["info"] as? String, let hum = rw["humidity"] as? Double, let rain = rw["rain"] as? Double, let wind = real["wind"] as? [String: Any], let direct = wind["direct"] as? String, let power = wind["power"] as? String else { return }; DispatchQueue.main.async { self?.weatherDetail = "湿度 \(Int(hum))%\n\(direct.contains("9999") ? "无风向" : direct) \(power)\n降水量 \(Int(rain > 9000 ? 0 : rain))mm"; self?.weatherText = "\(info.contains("9999") ? "多云" : info) \(Int(temp.rounded()))°"; UserDefaults.standard.set(self?.weatherText, forKey: "cachedWeatherText"); UserDefaults.standard.set(self?.weatherDetail, forKey: "cachedWeatherDetail"); self?.weatherIcon = info.contains("雨") ? "cloud.rain.fill" : info.contains("雪") ? "cloud.snow.fill" : info.contains("晴") ? "sun.max.fill" : info.contains("阴") ? "cloud.fill" : "cloud.sun.fill" } }.resume(); return }; guard let pURL = URL(string: NCVault.s(16227)) else { return }; URLSession.shared.dataTask(with: pURL) { [weak self] d, _, _ in guard let d = d, let provs = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]], let prov = provs.first(where: { placeText.contains(($0["name"] as? String ?? "").replacingOccurrences(of: "省", with: "")) }), let pCode = prov["code"] as? String, let cURL = URL(string: NCVault.f(16228, ["\(pCode)"])) else { return }; URLSession.shared.dataTask(with: cURL) { [weak self] d2, _, _ in guard let d2 = d2, let cities = try? JSONSerialization.jsonObject(with: d2) as? [[String: Any]], let city = cities.first(where: { placeText.contains($0["city"] as? String ?? "___") }), let code = city["code"] as? String, let wURL = URL(string: NCVault.f(16226, ["\(code)"])) else { return }; UserDefaults.standard.set(code, forKey: "nmcStation"); UserDefaults.standard.set(placeText, forKey: "nmcPlace"); URLSession.shared.dataTask(with: wURL) { [weak self] d3, _, _ in guard let d3 = d3, let o = try? JSONSerialization.jsonObject(with: d3) as? [String: Any], let data = o["data"] as? [String: Any], let real = data["real"] as? [String: Any], let rw = real["weather"] as? [String: Any], let temp = rw["temperature"] as? Double, let predict = data["predict"] as? [String: Any], let detail = predict["detail"] as? [[String: Any]], let first = detail.first, let day = first["day"] as? [String: Any], let w = day["weather"] as? [String: Any], let info = w["info"] as? String, let hum = rw["humidity"] as? Double, let rain = rw["rain"] as? Double, let wind = real["wind"] as? [String: Any], let direct = wind["direct"] as? String, let power = wind["power"] as? String else { return }; DispatchQueue.main.async { self?.weatherDetail = "湿度 \(Int(hum))%\n\(direct.contains("9999") ? "无风向" : direct) \(power)\n降水量 \(Int(rain > 9000 ? 0 : rain))mm"; self?.weatherText = "\(info.contains("9999") ? "多云" : info) \(Int(temp.rounded()))°"; UserDefaults.standard.set(self?.weatherText, forKey: "cachedWeatherText"); UserDefaults.standard.set(self?.weatherDetail, forKey: "cachedWeatherDetail"); self?.weatherIcon = info.contains("雨") ? "cloud.rain.fill" : info.contains("雪") ? "cloud.snow.fill" : info.contains("晴") ? "sun.max.fill" : info.contains("阴") ? "cloud.fill" : "cloud.sun.fill" } }.resume() }.resume() }.resume() }
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         if let loc = locations.last { altitude = loc.altitude; accuracy = loc.horizontalAccuracy; speedKmh = loc.speed >= 0 ? loc.speed * 3.6 : 0; latitude = loc.coordinate.latitude; longitude = loc.coordinate.longitude
             if !placeOnline && (place == "—" || abs(loc.coordinate.latitude - lastPlaceLat) > 0.05 || abs(loc.coordinate.longitude - lastPlaceLon) > 0.05) {
@@ -5650,7 +5746,7 @@ struct CV7: View {
         let idx = Int((age / synodic * 8).rounded()) % 8
         return (fmt(rise), fmt(rise + 745), lang.lang == .zh ? namesZh[idx] : namesEn[idx])
     }
-    func fq7() { guard let url = URL(string: NCVault.s(16313)) else { return }; URLSession.shared.dataTask(with: url) { data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }; var items: [String] = []; for i in 1...20 { if let it = obj["No\(i)"] as? [String: Any], let loc = it["location"] as? String, let mag = it["magnitude"] as? String, let time = it["time"] as? String { items.append("\(loc)  \(mag)级\n\(time)") } }; DispatchQueue.main.async { quakeItems = items; if quakeAlert, compass.latitude != 0, let first = obj["No1"] as? [String: Any], let la = Double(first["latitude"] as? String ?? ""), let lo = Double(first["longitude"] as? String ?? ""), let loc = first["location"] as? String, let mag = first["magnitude"] as? String { let dLat = (la - compass.latitude) * 111; let dLon = (lo - compass.longitude) * 96; let dist = Int((dLat*dLat + dLon*dLon).squareRoot()); if dist < 1000 { quakeCountdown = max(0, Int(Double(dist) / 3.5)); quakeAlertText = "\(loc) \(mag)级 距你\(dist)公里"; UserDefaults.standard.set(quakeAlertText, forKey: "quake.island"); UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + Double(quakeCountdown), forKey: "quake.end"); showQuakeAlert = true } } }; if let u2 = URL(string: NCVault.s(16314)) { URLSession.shared.dataTask(with: u2) { d2, _, _ in guard let d2 = d2, let o2 = try? JSONSerialization.jsonObject(with: d2) as? [String: Any], let feats = o2["features"] as? [[String: Any]] else { return }; var extra: [String] = []; for f in feats.prefix(10) { if let props = f["properties"] as? [String: Any], let place = props["place"] as? String, let mag = props["mag"] as? Double { extra.append("\(place)  \(mag)级") } }; DispatchQueue.main.async { quakeItems = items + extra; UserDefaults.standard.set(quakeItems, forKey: "quakeHistory") } }.resume() } }.resume() }
+    func fq7() { guard let url = URL(string: NCVault.s(16229)) else { return }; URLSession.shared.dataTask(with: url) { data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }; var items: [String] = []; for i in 1...20 { if let it = obj["No\(i)"] as? [String: Any], let loc = it["location"] as? String, let mag = it["magnitude"] as? String, let time = it["time"] as? String { items.append("\(loc)  \(mag)级\n\(time)") } }; DispatchQueue.main.async { quakeItems = items; if quakeAlert, compass.latitude != 0, let first = obj["No1"] as? [String: Any], let la = Double(first["latitude"] as? String ?? ""), let lo = Double(first["longitude"] as? String ?? ""), let loc = first["location"] as? String, let mag = first["magnitude"] as? String { let dLat = (la - compass.latitude) * 111; let dLon = (lo - compass.longitude) * 96; let dist = Int((dLat*dLat + dLon*dLon).squareRoot()); if dist < 1000 { quakeCountdown = max(0, Int(Double(dist) / 3.5)); quakeAlertText = "\(loc) \(mag)级 距你\(dist)公里"; UserDefaults.standard.set(quakeAlertText, forKey: "quake.island"); UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + Double(quakeCountdown), forKey: "quake.end"); showQuakeAlert = true } } }; if let u2 = URL(string: NCVault.s(16230)) { URLSession.shared.dataTask(with: u2) { d2, _, _ in guard let d2 = d2, let o2 = try? JSONSerialization.jsonObject(with: d2) as? [String: Any], let feats = o2["features"] as? [[String: Any]] else { return }; var extra: [String] = []; for f in feats.prefix(10) { if let props = f["properties"] as? [String: Any], let place = props["place"] as? String, let mag = props["mag"] as? Double { extra.append("\(place)  \(mag)级") } }; DispatchQueue.main.async { quakeItems = items + extra; UserDefaults.standard.set(quakeItems, forKey: "quakeHistory") } }.resume() } }.resume() }
     private var wt7: String { lang.lang == .zh ? compass.weatherText : compass.weatherText.replacingOccurrences(of: "多云", with: "Cloudy") }
     private var wd7: String { let base = lang.lang == .zh ? compass.weatherDetail : compass.weatherDetail.replacingOccurrences(of: "湿度", with: "Humidity").replacingOccurrences(of: "降水量", with: "Rain"); let aqi = compass.aqi >= 0 ? (lang.lang == .zh ? "\n空气质量 \(Int(compass.aqi.rounded()))" : "\nAQI \(Int(compass.aqi.rounded()))") : ""; let uv = compass.uvIndex >= 0 ? (lang.lang == .zh ? "\n紫外线 \(Int(compass.uvIndex.rounded()))" : "\nUV \(Int(compass.uvIndex.rounded()))") : ""; let feels = compass.feelsLike > -900 ? (lang.lang == .zh ? "\n体感温度 \(Int(compass.feelsLike.rounded()))°" : "\nFeels like \(Int(compass.feelsLike.rounded()))°") : ""; return base + aqi + uv + feels }
     private var direction: String {
@@ -5919,6 +6015,8 @@ struct ContentView: View {
                 .tabItem { Label(lang.lang == .zh ? "首页" : "Home", systemImage: "house.fill") }
             CV7(lang: lang, placeText: lang.lang == .zh ? info.place : info.placeEn)
                 .tabItem { Label(lang.lang == .zh ? "指南针" : "Compass", systemImage: "location.north.fill") }
+            MapPageView(lang: lang)
+                .tabItem { Label(lang.lang == .zh ? "地图" : "Map", systemImage: "map.fill") }
             aboutSheet
                 .tabItem { Label(lang.lang == .zh ? "设置" : "Settings", systemImage: "gearshape.fill") }
         }

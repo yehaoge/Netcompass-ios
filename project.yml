@@ -22,9 +22,11 @@ targets:
         NSSupportsLiveActivities: true
         NSSupportsLiveActivitiesFrequentUpdates: true
         UIBackgroundModes: [location, audio]
-        NSLocationWhenInUseUsageDescription: 用于显示 GPS 经纬度
+        NSLocationWhenInUseUsageDescription: 用于显示 GPS 经纬度、地图定位、导航和记录行动轨迹
         NSMotionUsageDescription: 用于指南针水平仪和气压
-        NSLocationAlwaysAndWhenInUseUsageDescription: 用于后台更新指南针灵动岛
+        NSMicrophoneUsageDescription: 用于地图听写搜索地点
+        NSSpeechRecognitionUsageDescription: 用于把你说出的地点转成搜索文字
+        NSLocationAlwaysAndWhenInUseUsageDescription: 用于后台更新指南针灵动岛、导航和记录行动轨迹
         CADisableMinimumFrameDurationOnPhone: true
         NSAppTransportSecurity:
           NSExceptionDomains:
@@ -124,9 +126,13 @@ targets:
           $PB -c "Delete :NSSupportsLiveActivities" "$APP/Info.plist" 2>/dev/null || true
           $PB -c "Add :NSSupportsLiveActivities bool true" "$APP/Info.plist"
           $PB -c "Delete :NSLocationWhenInUseUsageDescription" "$APP/Info.plist" 2>/dev/null || true
-          $PB -c "Add :NSLocationWhenInUseUsageDescription string 用于显示 GPS 经纬度" "$APP/Info.plist"
+          $PB -c "Add :NSLocationWhenInUseUsageDescription string 用于显示 GPS 经纬度、地图定位、导航和记录行动轨迹" "$APP/Info.plist"
           $PB -c "Delete :NSLocationAlwaysAndWhenInUseUsageDescription" "$APP/Info.plist" 2>/dev/null || true
-          $PB -c "Add :NSLocationAlwaysAndWhenInUseUsageDescription string 用于后台更新指南针灵动岛" "$APP/Info.plist"
+          $PB -c "Add :NSLocationAlwaysAndWhenInUseUsageDescription string 用于后台更新指南针灵动岛、导航和记录行动轨迹" "$APP/Info.plist"
+          $PB -c "Delete :NSMicrophoneUsageDescription" "$APP/Info.plist" 2>/dev/null || true
+          $PB -c "Add :NSMicrophoneUsageDescription string 用于地图听写搜索地点" "$APP/Info.plist"
+          $PB -c "Delete :NSSpeechRecognitionUsageDescription" "$APP/Info.plist" 2>/dev/null || true
+          $PB -c "Add :NSSpeechRecognitionUsageDescription string 用于把你说出的地点转成搜索文字" "$APP/Info.plist"
           $PB -c "Delete :NSAppTransportSecurity" "$APP/Info.plist" 2>/dev/null || true
           $PB -c "Add :NSAppTransportSecurity dict" "$APP/Info.plist"
           $PB -c "Add :NSAppTransportSecurity:NSExceptionDomains dict" "$APP/Info.plist"

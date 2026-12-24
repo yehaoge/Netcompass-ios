@@ -25,9 +25,355 @@ import CoreFoundation
 import SafariServices
 
 import MapKit
+import Speech
 
 struct MapPin: Identifiable { let id = UUID(); let coordinate: CLLocationCoordinate2D }
 
+final class TrackCasingPolyline: MKPolyline {}
+final class TrackPolyline: MKPolyline {}
+
+final class MapTrackRecorder: NSObject, ObservableObject, CLLocationManagerDelegate {
+    static let shared = MapTrackRecorder()
+    @Published var recording = UserDefaults.standard.bool(forKey: "mapTrackRecording")
+    @Published var points: [[Double]] = (UserDefaults.standard.array(forKey: "mapTrackPoints") as? [[NSNumber]])?.map { $0.map { $0.doubleValue } } ?? []
+    @Published var elapsed = UserDefaults.standard.integer(forKey: "mapTrackElapsed")
+    private let manager = CLLocationManager()
+    private var timer: Timer?
+    private var startedAt = UserDefaults.standard.double(forKey: "mapTrackStartedAt")
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.distanceFilter = 5
+        manager.activityType = .otherNavigation
+        manager.pausesLocationUpdatesAutomatically = false
+        manager.allowsBackgroundLocationUpdates = true
+        manager.showsBackgroundLocationIndicator = true
+        if recording {
+            if startedAt == 0 { startedAt = Date().timeIntervalSince1970 - Double(elapsed); save() }
+            manager.startUpdatingLocation()
+            startTimer()
+        }
+    }
+    var distance: Double {
+        guard points.count > 1 else { return 0 }
+        var total = 0.0
+        for i in 1..<points.count {
+            let a = CLLocation(latitude: points[i - 1][0], longitude: points[i - 1][1])
+            let b = CLLocation(latitude: points[i][0], longitude: points[i][1])
+            let d = a.distance(from: b)
+            if points[i][2] - points[i - 1][2] <= 600 && d <= 1000 { total += d }
+        }
+        return total
+    }
+    var segments: [[CLLocationCoordinate2D]] {
+        var result: [[CLLocationCoordinate2D]] = []
+        var current: [CLLocationCoordinate2D] = []
+        for i in points.indices {
+            let coordinate = CLLocationCoordinate2D(latitude: points[i][0], longitude: points[i][1])
+            if i > 0 {
+                let previous = CLLocation(latitude: points[i - 1][0], longitude: points[i - 1][1])
+                let gap = points[i][2] - points[i - 1][2]
+                let jump = previous.distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
+                if gap > 600 || jump > 1000 {
+                    if current.count > 1 { result.append(current) }
+                    current = []
+                }
+            }
+            current.append(coordinate)
+        }
+        if current.count > 1 { result.append(current) }
+        return result
+    }
+    func toggle() { if recording { stop() } else { start() } }
+    func start() {
+        manager.requestAlwaysAuthorization()
+        recording = true
+        startedAt = Date().timeIntervalSince1970 - Double(elapsed)
+        manager.startUpdatingLocation()
+        startTimer()
+        if let location = manager.location { add(location, force: true) }
+        save()
+    }
+    func stop() {
+        recording = false
+        timer?.invalidate()
+        timer = nil
+        manager.stopUpdatingLocation()
+        save()
+    }
+    func clear() {
+        points = []
+        elapsed = 0
+        startedAt = recording ? Date().timeIntervalSince1970 : 0
+        save()
+    }
+    private func startTimer() {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self = self, self.recording else { return }
+            self.elapsed = max(0, Int(Date().timeIntervalSince1970 - self.startedAt))
+            if self.elapsed % 10 == 0 { self.save() }
+        }
+    }
+    private func add(_ location: CLLocation, force: Bool = false) {
+        guard recording, location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 50, abs(location.timestamp.timeIntervalSinceNow) < 15 else { return }
+        let timestamp = location.timestamp.timeIntervalSince1970
+        if let last = points.last {
+            if timestamp <= last[2] { return }
+            let previous = CLLocation(latitude: last[0], longitude: last[1])
+            if !force && previous.distance(from: location) < 5 { return }
+        }
+        points.append([location.coordinate.latitude, location.coordinate.longitude, timestamp])
+        if points.count > 30000 { points.removeFirst(points.count - 30000) }
+        elapsed = max(elapsed, Int(Date().timeIntervalSince1970 - startedAt))
+        if points.count % 5 == 0 { save() }
+    }
+    private func save() {
+        UserDefaults.standard.set(points, forKey: "mapTrackPoints")
+        UserDefaults.standard.set(recording, forKey: "mapTrackRecording")
+        UserDefaults.standard.set(elapsed, forKey: "mapTrackElapsed")
+        UserDefaults.standard.set(startedAt, forKey: "mapTrackStartedAt")
+    }
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        for location in locations { add(location) }
+    }
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if recording && (manager.authorizationStatus == .authorizedAlways || manager.authorizationStatus == .authorizedWhenInUse) { manager.startUpdatingLocation() }
+    }
+}
+
+
+
+final class RouteCasingPolyline: MKPolyline {}
+final class NavigationRoutePolyline: MKPolyline {}
+
+final class MapNavigationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
+    static let shared = MapNavigationManager()
+    @Published var navigating = false
+    @Published var arrived = false
+    @Published var route: MKRoute?
+    @Published var instruction = ""
+    @Published var distanceToTurn = 0.0
+    @Published var remainingDistance = 0.0
+    @Published var remainingTime = 0.0
+    @Published var currentSpeedKmh = 0.0
+    @Published var headingDegrees = 0.0
+    @Published var destinationName = ""
+    @Published var errorText = ""
+    @Published var voiceOn = UserDefaults.standard.object(forKey: "mapNavigationVoice") == nil ? true : UserDefaults.standard.bool(forKey: "mapNavigationVoice")
+    private let manager = CLLocationManager()
+    private let synthesizer = AVSpeechSynthesizer()
+    private var steps: [MKRoute.Step] = []
+    private var stepIndex = 0
+    private var destination: CLLocationCoordinate2D?
+    private var transport = 0
+    private var zh = true
+    private var calculating = false
+    private var lastReroute = Date.distantPast
+    private var routeCoordinates: [CLLocationCoordinate2D] = []
+    private var routeCumulative: [Double] = []
+    private var lastIslandPush = Date.distantPast
+    var islandIcon: String {
+        if arrived { return "checkmark.circle.fill" }
+        if instruction.contains("左") || instruction.lowercased().contains("left") { return "arrow.turn.up.left" }
+        if instruction.contains("右") || instruction.lowercased().contains("right") { return "arrow.turn.up.right" }
+        if instruction.contains("掉头") || instruction.lowercased().contains("u-turn") { return "arrow.uturn.up" }
+        return "arrow.up"
+    }
+    var islandTurnText: String {
+        if arrived { return zh ? "已到达" : "Arrived" }
+        if distanceToTurn >= 1000 { return String(format: zh ? "%.1f 公里" : "%.1f km", distanceToTurn / 1000) }
+        return String(format: zh ? "%.0f 米" : "%.0f m", max(0, distanceToTurn))
+    }
+    var islandRemainingText: String {
+        let km = remainingDistance / 1000
+        let mins = max(0, Int((remainingTime / 60).rounded()))
+        let dist = km >= 1 ? String(format: zh ? "%.1f 公里" : "%.1f km", km) : String(format: zh ? "%.0f 米" : "%.0f m", remainingDistance)
+        return zh ? "\(dist) · \(mins) 分钟" : "\(dist) · \(mins) min"
+    }
+    var islandArrivalText: String {
+        let f = DateFormatter(); f.locale = Locale(identifier: zh ? "zh_CN" : "en_US"); f.dateFormat = "HH:mm"
+        return (zh ? "到达 " : "Arrive ") + f.string(from: Date().addingTimeInterval(remainingTime))
+    }
+    func pushNavIsland(force: Bool = false) {
+        let now = Date()
+        if !force && now.timeIntervalSince(lastIslandPush) < 2 { return }
+        lastIslandPush = now
+        CM7.shared.pushIsland(force: true)
+    }
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+        manager.distanceFilter = 5
+        manager.headingFilter = 5
+        manager.pausesLocationUpdatesAutomatically = false
+        manager.allowsBackgroundLocationUpdates = true
+        manager.showsBackgroundLocationIndicator = true
+    }
+    func start(destination: CLLocationCoordinate2D, name: String, transport: Int, zh: Bool) {
+        self.destination = destination
+        self.destinationName = name
+        self.transport = transport
+        self.zh = zh
+        arrived = false
+        errorText = ""
+        currentSpeedKmh = CM7.shared.speedKmh
+        headingDegrees = CM7.shared.heading
+        navigating = true
+        instruction = zh ? "正在规划路线…" : "Planning route…"
+        pushNavIsland(force: true)
+        manager.activityType = transport == 0 ? .automotiveNavigation : .fitness
+        manager.requestAlwaysAuthorization()
+        manager.startUpdatingLocation()
+        manager.startUpdatingHeading()
+        let compassLocation = (CM7.shared.latitude != 0 || CM7.shared.longitude != 0) ? CLLocation(latitude: CM7.shared.latitude, longitude: CM7.shared.longitude) : nil
+        if let current = manager.location ?? compassLocation {
+            calculate(from: current, announce: true)
+        } else {
+            navigating = false
+            instruction = ""
+            errorText = zh ? "还没拿到你的位置，先点定位到我再导航" : "Location not available yet. Tap Locate me first."
+            pushNavIsland(force: true)
+        }
+    }
+    func stop() {
+        navigating = false
+        arrived = false
+        route = nil
+        steps = []
+        stepIndex = 0
+        instruction = ""
+        distanceToTurn = 0
+        remainingDistance = 0
+        remainingTime = 0
+        currentSpeedKmh = 0
+        errorText = ""
+        manager.stopUpdatingLocation()
+        manager.stopUpdatingHeading()
+        synthesizer.stopSpeaking(at: .immediate)
+        pushNavIsland(force: true)
+    }
+    func toggleVoice() {
+        voiceOn.toggle()
+        UserDefaults.standard.set(voiceOn, forKey: "mapNavigationVoice")
+        if !voiceOn { synthesizer.stopSpeaking(at: .immediate) }
+    }
+    private func calculate(from current: CLLocation, announce: Bool) {
+        guard let destination = destination, !calculating else { return }
+        calculating = true
+        let request = MKDirections.Request()
+        request.source = MKMapItem(placemark: MKPlacemark(coordinate: current.coordinate))
+        request.destination = MKMapItem(placemark: MKPlacemark(coordinate: destination))
+        request.transportType = transport == 0 ? .automobile : .walking
+        request.requestsAlternateRoutes = false
+        MKDirections(request: request).calculate { [weak self] response, _ in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.calculating = false
+                if let newRoute = response?.routes.first {
+                    self.route = newRoute
+                    self.steps = newRoute.steps.filter { !$0.instructions.isEmpty }
+                    self.stepIndex = 0
+                    self.remainingDistance = newRoute.distance
+                    self.remainingTime = newRoute.expectedTravelTime
+                    self.instruction = self.steps.first?.instructions ?? (self.zh ? "沿路线前进" : "Follow the route")
+                    self.distanceToTurn = self.steps.first?.distance ?? newRoute.distance
+                    self.prepareRouteCoordinates(newRoute)
+                    self.pushNavIsland(force: true)
+                    if announce { self.speak((self.zh ? "开始导航，" : "Starting navigation. ") + self.instruction) }
+                } else {
+                    self.errorText = self.zh ? "没找到导航路线，换个地点试试" : "No navigation route found."
+                    if self.route == nil {
+                        self.navigating = false
+                        self.instruction = ""
+                        self.pushNavIsland(force: true)
+                    }
+                }
+            }
+        }
+    }
+    private func prepareRouteCoordinates(_ route: MKRoute) {
+        let count = route.polyline.pointCount
+        guard count > 0 else { routeCoordinates = []; routeCumulative = []; return }
+        var coordinates = [CLLocationCoordinate2D](repeating: CLLocationCoordinate2D(latitude: 0, longitude: 0), count: count)
+        route.polyline.getCoordinates(&coordinates, range: NSRange(location: 0, length: count))
+        routeCoordinates = coordinates
+        routeCumulative = [0]
+        for i in 1..<coordinates.count {
+            let a = CLLocation(latitude: coordinates[i - 1].latitude, longitude: coordinates[i - 1].longitude)
+            let b = CLLocation(latitude: coordinates[i].latitude, longitude: coordinates[i].longitude)
+            routeCumulative.append((routeCumulative.last ?? 0) + a.distance(from: b))
+        }
+    }
+    private func stepEnd(_ step: MKRoute.Step) -> CLLocation? {
+        let count = step.polyline.pointCount
+        guard count > 0 else { return nil }
+        var coordinates = [CLLocationCoordinate2D](repeating: CLLocationCoordinate2D(latitude: 0, longitude: 0), count: count)
+        step.polyline.getCoordinates(&coordinates, range: NSRange(location: 0, length: count))
+        guard let last = coordinates.last else { return nil }
+        return CLLocation(latitude: last.latitude, longitude: last.longitude)
+    }
+    private func speak(_ text: String) {
+        guard voiceOn, !text.isEmpty else { return }
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .voicePrompt, options: [.duckOthers, .mixWithOthers])
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: zh ? "zh-CN" : "en-US")
+        utterance.rate = 0.5
+        synthesizer.speak(utterance)
+    }
+    func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
+        headingDegrees = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
+    }
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard navigating, let location = locations.last, location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 50, let destination = destination else { return }
+        currentSpeedKmh = location.speed >= 0 ? location.speed * 3.6 : 0
+        let destinationLocation = CLLocation(latitude: destination.latitude, longitude: destination.longitude)
+        if location.distance(from: destinationLocation) < 30 {
+            arrived = true
+            navigating = false
+            instruction = zh ? "已到达目的地" : "You have arrived"
+            distanceToTurn = 0
+            remainingDistance = 0
+            remainingTime = 0
+            currentSpeedKmh = 0
+            manager.stopUpdatingLocation()
+            manager.stopUpdatingHeading()
+            speak(instruction)
+            pushNavIsland(force: true)
+            return
+        }
+        guard let route = route, !routeCoordinates.isEmpty else { return }
+        var nearestIndex = 0
+        var nearestDistance = Double.greatestFiniteMagnitude
+        for i in routeCoordinates.indices {
+            let point = CLLocation(latitude: routeCoordinates[i].latitude, longitude: routeCoordinates[i].longitude)
+            let distance = location.distance(from: point)
+            if distance < nearestDistance { nearestDistance = distance; nearestIndex = i }
+        }
+        let total = routeCumulative.last ?? route.distance
+        remainingDistance = max(0, total - routeCumulative[nearestIndex])
+        remainingTime = route.distance > 0 ? route.expectedTravelTime * min(1, remainingDistance / route.distance) : 0
+        while stepIndex + 1 < steps.count, let end = stepEnd(steps[stepIndex]), location.distance(from: end) < 35 {
+            stepIndex += 1
+            instruction = steps[stepIndex].instructions
+            speak(instruction)
+        }
+        if stepIndex < steps.count, let end = stepEnd(steps[stepIndex]) {
+            distanceToTurn = location.distance(from: end)
+        } else {
+            distanceToTurn = remainingDistance
+        }
+        if nearestDistance > 80 && Date().timeIntervalSince(lastReroute) > 20 {
+            lastReroute = Date()
+            speak(zh ? "已偏离路线，正在重新规划" : "Off route. Rerouting.")
+            calculate(from: location, announce: false)
+        }
+        pushNavIsland()
+    }
+}
 
 struct MapTapView: UIViewRepresentable {
     @Binding var region: MKCoordinateRegion
@@ -36,16 +382,49 @@ struct MapTapView: UIViewRepresentable {
     var onMark: (CLLocationCoordinate2D) -> Void
     var onClear: () -> Void
     var onMove: () -> Void
+    var mapMode: Int
+    var route: MKRoute?
+    var trackSegments: [[CLLocationCoordinate2D]]
+    var navigating: Bool
+    var recenterID: Int
+    var overviewID: Int
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> MKMapView {
         let map = MKMapView(); map.delegate = context.coordinator; map.showsUserLocation = true; map.setRegion(region, animated: false)
         let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.longPressed(_:))); longPress.minimumPressDuration = 0.5; map.addGestureRecognizer(longPress)
         let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.singleTapped(_:))); singleTap.numberOfTapsRequired = 1; map.addGestureRecognizer(singleTap)
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.userMovedMap(_:))); pan.delegate = context.coordinator; map.addGestureRecognizer(pan)
+        let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.userMovedMap(_:))); pinch.delegate = context.coordinator; map.addGestureRecognizer(pinch)
         return map
     }
     func updateUIView(_ map: MKMapView, context: Context) {
-        context.coordinator.parent = self
+        context.coordinator.parent = self; map.overrideUserInterfaceStyle = navigating ? .dark : .light; map.mapType = mapMode == 3 ? .hybrid : (mapMode == 2 ? .mutedStandard : .standard); map.showsTraffic = mapMode == 1; map.removeOverlays(map.overlays); for segment in trackSegments { map.addOverlay(TrackCasingPolyline(coordinates: segment, count: segment.count)); map.addOverlay(TrackPolyline(coordinates: segment, count: segment.count)) }; if let route = route { let count = route.polyline.pointCount; var coordinates = [CLLocationCoordinate2D](repeating: CLLocationCoordinate2D(latitude: 0, longitude: 0), count: count); route.polyline.getCoordinates(&coordinates, range: NSRange(location: 0, length: count)); if navigating { map.addOverlay(RouteCasingPolyline(coordinates: coordinates, count: count)) }; map.addOverlay(NavigationRoutePolyline(coordinates: coordinates, count: count)) }
         if context.coordinator.lastMoveID != moveID { context.coordinator.lastMoveID = moveID; map.setRegion(region, animated: true) }
+        if context.coordinator.lastRecenterID != recenterID {
+            context.coordinator.lastRecenterID = recenterID
+            if navigating {
+                let center = map.userLocation.coordinate
+                if center.latitude != 0 || center.longitude != 0 { map.setCamera(MKMapCamera(lookingAtCenter: center, fromDistance: 800, pitch: 45, heading: map.camera.heading), animated: true) }
+                map.setUserTrackingMode(.followWithHeading, animated: true)
+            }
+        }
+        if context.coordinator.lastOverviewID != overviewID {
+            context.coordinator.lastOverviewID = overviewID
+            if navigating, let route = route {
+                map.setUserTrackingMode(.none, animated: false)
+                map.setVisibleMapRect(route.polyline.boundingMapRect, edgePadding: UIEdgeInsets(top: 190, left: 45, bottom: 230, right: 45), animated: true)
+            }
+        }
+        if context.coordinator.lastNavigating != navigating {
+            context.coordinator.lastNavigating = navigating
+            if navigating {
+                let center = map.userLocation.coordinate
+                if center.latitude != 0 || center.longitude != 0 { map.setCamera(MKMapCamera(lookingAtCenter: center, fromDistance: 800, pitch: 45, heading: map.camera.heading), animated: true) }
+                map.setUserTrackingMode(.followWithHeading, animated: true)
+            } else {
+                map.setUserTrackingMode(.none, animated: true)
+            }
+        }
         let old = map.annotations.filter { !($0 is MKUserLocation) }
         if let pin = pin {
             if old.count != 1 || abs((old.first?.coordinate.latitude ?? 0) - pin.coordinate.latitude) > 0.000001 || abs((old.first?.coordinate.longitude ?? 0) - pin.coordinate.longitude) > 0.000001 {
@@ -53,11 +432,14 @@ struct MapTapView: UIViewRepresentable {
             }
         } else if !old.isEmpty { map.removeAnnotations(old) }
     }
-    class Coordinator: NSObject, MKMapViewDelegate {
-        var parent: MapTapView; var lastMoveID = 0; init(_ parent: MapTapView) { self.parent = parent }
+    class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
+        var parent: MapTapView; var lastMoveID = 0; var lastNavigating = false; var lastRecenterID = 0; var lastOverviewID = 0; init(_ parent: MapTapView) { self.parent = parent }
         @objc func longPressed(_ gesture: UILongPressGestureRecognizer) { if gesture.state != .ended { return }; guard let map = gesture.view as? MKMapView else { return }; parent.onMark(map.convert(gesture.location(in: map), toCoordinateFrom: map)) }
-        @objc func singleTapped(_ gesture: UITapGestureRecognizer) { parent.onClear() }
+        @objc func singleTapped(_ gesture: UITapGestureRecognizer) { if !parent.navigating { parent.onClear() } }
+        @objc func userMovedMap(_ gesture: UIGestureRecognizer) { if gesture.state == .began, parent.navigating, let map = gesture.view as? MKMapView { map.setUserTrackingMode(.none, animated: false) } }
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) { parent.onMove() }
+        func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer { let r = MKPolylineRenderer(overlay: overlay); if overlay is TrackCasingPolyline { r.strokeColor = UIColor.white.withAlphaComponent(0.92); r.lineWidth = 9 } else if overlay is TrackPolyline { r.strokeColor = .systemGreen; r.lineWidth = 5 } else if overlay is RouteCasingPolyline { r.strokeColor = .systemBlue; r.lineWidth = 11 } else if overlay is NavigationRoutePolyline { r.strokeColor = parent.navigating ? .systemGreen : .systemBlue; r.lineWidth = parent.navigating ? 7 : 5 } else { r.strokeColor = .systemBlue; r.lineWidth = 5 }; r.lineCap = .round; r.lineJoin = .round; return r }
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
             if annotation is MKUserLocation { return nil }
             let id = "pin"; var view = mapView.dequeueReusableAnnotationView(withIdentifier: id) as? MKMarkerAnnotationView
@@ -67,6 +449,9 @@ struct MapTapView: UIViewRepresentable {
     }
 }
 
+struct ActivityView: UIViewControllerRepresentable { var items: [Any]; func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: items, applicationActivities: nil) }; func updateUIViewController(_ vc: UIActivityViewController, context: Context) {} }
+
+struct MapSearchResult: Identifiable { let id = UUID(); let name: String; let subtitle: String; let latitude: Double; let longitude: Double }
 struct MapPageView: View {
     let zh: Bool
     @State private var region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 39.9042, longitude: 116.4074), span: MKCoordinateSpan(latitudeDelta: 0.08, longitudeDelta: 0.08))
@@ -77,68 +462,1143 @@ struct MapPageView: View {
     @State private var searchHistory: [String] = UserDefaults.standard.stringArray(forKey: "mapSearchHistory") ?? []
     @State private var showHistory = false
     @State private var moveID = 0
+    @State private var mapMode = min(3, max(0, UserDefaults.standard.integer(forKey: "mapMode")))
+    @State private var showModes = false
+    @State private var route: MKRoute? = nil
+    @State private var routeText = ""
+    @State private var favorites: [String] = UserDefaults.standard.stringArray(forKey: "mapFavorites") ?? []
+    @State private var showShare = false
+    @ObservedObject private var trackRecorder = MapTrackRecorder.shared
+    @ObservedObject private var navManager = MapNavigationManager.shared
+    @ObservedObject private var dictation = MapDictationManager.shared
+    @State private var dictationTarget = 0
+    @State private var showNavigation = false
+    @State private var navTransport = 0
+    @State private var navRecenterID = 0
+    @State private var navOverviewID = 0
+    @State private var showNavPanel = false
+    @State private var sheetLevel = 0
+    @FocusState private var searchFocused: Bool
+    @ObservedObject private var compass = CM7.shared
+    @State private var homePlace = UserDefaults.standard.string(forKey: "mapHomePlace") ?? ""
+    @State private var workPlace = UserDefaults.standard.string(forKey: "mapWorkPlace") ?? ""
+    @State private var pinnedPlaces: [String] = UserDefaults.standard.stringArray(forKey: "mapPinnedPlaces") ?? []
+    @State private var showAddPlace = false
+    @State private var addQuery = ""
+    @State private var addResults: [MapSearchResult] = []
+    @FocusState private var addFocused: Bool
+    @State private var schoolPlace = UserDefaults.standard.string(forKey: "mapSchoolPlace") ?? ""
+    @State private var selectedAddResult: MapSearchResult? = nil
+    @State private var detailLabel = ""
+    @State private var detailType = 0
+    @State private var addToContactCard = true
+    @State private var searchResults: [MapSearchResult] = []
+    @State private var selectedPlace: MapSearchResult? = nil
+    @State private var showAddToPlace = false
+    @State private var addToSelection = 0
+    @State private var myGuide: [String] = UserDefaults.standard.stringArray(forKey: "mapMyGuide") ?? []
+    @State private var commonGuide: [String] = UserDefaults.standard.stringArray(forKey: "mapCommonGuide") ?? []
+    @State private var lastViewed = UserDefaults.standard.string(forKey: "mapLastViewed") ?? ""
+    @State private var placeNote = ""
+    @State private var placeDriveText = ""
+    @State private var placeWalkText = ""
+    @State private var toastText = ""
+    @State private var sheetDragOffset = CGSize.zero
+    private var mapModeIconName: String { ["map.fill", "car.fill", "tram.fill", "globe"][min(3, max(0, mapMode))] }
     private let locationManager = CLLocationManager()
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    private var navCompact: Bool { verticalSizeClass == .compact }
+    private var mapLandscape: Bool { verticalSizeClass == .compact }
     var body: some View {
         ZStack(alignment: .top) {
-            MapTapView(region: $region, pin: $pin, moveID: moveID, onMark: { c in showHistory = false; markPin(c) }, onClear: { showHistory = false; clearPin() }, onMove: { if showHistory { showHistory = false } })
+            MapTapView(region: $region, pin: $pin, moveID: moveID, onMark: { c in showHistory = false; sheetLevel = 1; markPin(c) }, onClear: { showHistory = false; sheetLevel = 0; clearPin() }, onMove: { if showHistory { showHistory = false } }, mapMode: mapMode, route: navManager.route ?? route, trackSegments: trackRecorder.segments, navigating: navManager.navigating, recenterID: navRecenterID, overviewID: navOverviewID)
             .ignoresSafeArea()
+            if !navManager.navigating && !navManager.arrived {
             VStack(spacing: 12) {
-                HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass").foregroundColor(.gray)
-                    TextField(zh ? "搜索地点或经纬度" : "Search place or coordinates", text: $query, onEditingChanged: { editing in if editing { showHistory = true } }, onCommit: search)
-                        .autocapitalization(.none).disableAutocorrection(true)
-                    Button { showHistory.toggle() } label: { Image(systemName: "clock.arrow.circlepath").foregroundColor(.gray) }
-                    Button(zh ? "搜索" : "Search") { search() }.font(.headline)
-                }
-                .padding(.horizontal, 16).padding(.vertical, 13)
-                .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.94)))
-                .shadow(color: Color.black.opacity(0.12), radius: 12, x: 0, y: 4)
-                if showHistory {
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack { Text(zh ? "搜索记录" : "Search history").font(.headline); Spacer(); Button(zh ? "清空记录" : "Clear") { searchHistory = []; UserDefaults.standard.removeObject(forKey: "mapSearchHistory") }.foregroundColor(.red) }
-                        .padding(.bottom, 8)
-                        if searchHistory.isEmpty { Text(zh ? "暂无记录" : "No history").foregroundColor(.gray).padding(.vertical, 8) }
-                        List {
-                            ForEach(searchHistory, id: \.self) { item in
-                                Button { query = item; showHistory = false; search() } label: {
-                                    HStack(spacing: 12) { Image(systemName: "clock.arrow.circlepath").foregroundColor(.white).frame(width: 34, height: 34).background(Circle().fill(Color.blue)); Text(item).font(.headline).foregroundColor(.primary); Spacer(); Image(systemName: "chevron.right").foregroundColor(.gray) }.padding(.vertical, 6)
-                                }
-                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                    Button(role: .destructive) { searchHistory.removeAll { $0 == item }; UserDefaults.standard.set(searchHistory, forKey: "mapSearchHistory") } label: { Label(zh ? "删除" : "Delete", systemImage: "trash") }
-                                }
+                VStack(spacing: 14) {
+                    VStack(spacing: 10) {
+                        Capsule().fill(Color.gray.opacity(0.45)).frame(width: mapLandscape ? 5 : 52, height: mapLandscape ? 52 : 5).frame(maxWidth: .infinity, alignment: mapLandscape ? .trailing : .center)
+                        HStack(spacing: 10) {
+                            Image(systemName: "magnifyingglass").foregroundColor(.gray)
+                            TextField(zh ? "搜索地点或经纬度" : "Search place or coordinates", text: $query, onCommit: { search(); searchFocused = false; sheetLevel = 1 })
+                                .focused($searchFocused)
+                                .autocapitalization(.none).disableAutocorrection(true)
+                            Button { if dictation.listening && dictationTarget == 0 { dictation.stop(finish: true) } else { startDictation(target: 0) } } label: { Image(systemName: "mic.fill").font(.headline).foregroundColor(dictation.listening && dictationTarget == 0 ? .white : .gray).frame(width: 34, height: 34).background(Circle().fill(dictation.listening && dictationTarget == 0 ? Color.blue : Color.clear)) }
+                            .accessibilityLabel(zh ? "听写搜索" : "Dictate search")
+                            if searchFocused {
+                                Button { dictation.stop(finish: false); searchFocused = false; sheetLevel = 1 } label: { Image(systemName: "xmark").font(.headline).foregroundColor(.black).frame(width: 38, height: 38).background(Circle().fill(Color.gray.opacity(0.14))) }
+                                .accessibilityLabel(zh ? "关闭搜索" : "Close search")
                             }
                         }
-                        .listStyle(.plain).frame(height: CGFloat(min(searchHistory.count, 6)) * 52)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 16).padding(.vertical, 12)
+                        .background(Capsule().fill(Color.white.opacity(0.78)))
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.55), lineWidth: 1))
                     }
-                    .padding(16).background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.96))).shadow(color: Color.black.opacity(0.12), radius: 12, x: 0, y: 4)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture().onChanged { value in
+                        sheetDragOffset = CGSize(width: max(-90, min(90, value.translation.width)), height: max(-90, min(90, value.translation.height)))
+                    }.onEnded { value in
+                        sheetDragOffset = .zero
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            if mapLandscape {
+                                if value.translation.width > 45 { sheetLevel = min(2, sheetLevel + 1) }
+                                else if value.translation.width < -45 { sheetLevel = max(0, sheetLevel - 1); searchFocused = false }
+                            } else if value.translation.height < -45 { sheetLevel = min(2, sheetLevel + 1) }
+                            else if value.translation.height > 45 { sheetLevel = max(0, sheetLevel - 1); searchFocused = false }
+                        }
+                    })
+                    if sheetLevel > 0 || searchFocused {
+                        ScrollView(showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 18) {
+                                if searchFocused {
+                                    if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        if searchResults.isEmpty {
+                                            Text(zh ? "正在搜索…" : "Searching…").foregroundColor(.gray)
+                                        } else {
+                                            VStack(spacing: 0) {
+                                                ForEach(searchResults) { item in
+                                                    Button { openPlace(item) } label: {
+                                                        HStack(spacing: 14) {
+                                                            Image(systemName: item.name.contains("站") ? "tram.fill" : (item.name.contains("学校") || item.name.contains("学院") ? "graduationcap.fill" : "mappin.circle.fill")).font(.system(size: 30)).foregroundColor(item.name.contains("站") ? .blue : .red).frame(width: 42, height: 42).background(Circle().fill(Color.gray.opacity(0.10)))
+                                                            VStack(alignment: .leading, spacing: 3) {
+                                                                Text(item.name).font(.headline).foregroundColor(.primary).lineLimit(1)
+                                                                if !item.subtitle.isEmpty { Text(item.subtitle).font(.subheadline).foregroundColor(.gray).lineLimit(1) }
+                                                            }
+                                                            Spacer()
+                                                        }
+                                                        .padding(.vertical, 11)
+                                                    }
+                                                    if item.id != searchResults.last?.id { Divider().padding(.leading, 56) }
+                                                }
+                                            }
+                                            .padding(.horizontal, 14).padding(.vertical, 6)
+                                            .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.92)))
+                                        }
+                                    } else {
+                                    HStack { Text(zh ? "最近搜索" : "Recent searches").font(.title3.bold()); Spacer(); if !searchHistory.isEmpty { Button(zh ? "清空" : "Clear") { searchHistory = []; UserDefaults.standard.removeObject(forKey: "mapSearchHistory") }.foregroundColor(.red) } }
+                                    if searchHistory.isEmpty {
+                                        Text(zh ? "暂无记录" : "No history").foregroundColor(.gray)
+                                    } else {
+                                        VStack(spacing: 0) {
+                                            ForEach(searchHistory, id: \.self) { item in
+                                                HStack(spacing: 12) {
+                                                    Image(systemName: "magnifyingglass").foregroundColor(.gray).frame(width: 34, height: 34).background(Circle().fill(Color.gray.opacity(0.12)))
+                                                    Button { query = item; searchFocused = false; sheetLevel = 1; search() } label: { Text(item).font(.headline).foregroundColor(.primary); Spacer() }
+                                                    Menu {
+                                                        Button(role: .destructive) { searchHistory.removeAll { $0 == item }; UserDefaults.standard.set(searchHistory, forKey: "mapSearchHistory") } label: { Label(zh ? "删除" : "Delete", systemImage: "trash") }
+                                                    } label: { Image(systemName: "ellipsis").foregroundColor(.gray).frame(width: 36, height: 36) }
+                                                }
+                                                .padding(.vertical, 8)
+                                                if item != searchHistory.last { Divider().padding(.leading, 46) }
+                                            }
+                                        }
+                                        .padding(.horizontal, 14).padding(.vertical, 6)
+                                        .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.92)))
+                                    }
+                                    Text(zh ? "搜索附近" : "Search nearby").font(.title3.bold())
+                                    VStack(spacing: 0) {
+                                        ForEach(0..<8, id: \.self) { i in
+                                            Button { query = (zh ? ["加油站", "美食", "购物", "咖啡厅", "快餐", "便利店", "网吧", "超市"] : ["gas station", "food", "shopping", "coffee", "fast food", "convenience store", "internet cafe", "supermarket"])[i]; searchFocused = false; sheetLevel = 1; search() } label: {
+                                                HStack(spacing: 14) {
+                                                    Image(systemName: ["fuelpump.fill", "fork.knife", "bag.fill", "cup.and.saucer.fill", "takeoutbag.and.cup.and.straw.fill", "storefront.fill", "desktopcomputer", "cart.fill"][i]).foregroundColor([Color.blue, Color.orange, Color.yellow, Color.brown, Color.orange, Color.green, Color.pink, Color.yellow][i]).frame(width: 34)
+                                                    Text((zh ? ["加油站", "美食", "购物", "咖啡厅", "快餐", "便利店", "网吧", "超市"] : ["Gas station", "Food", "Shopping", "Coffee", "Fast food", "Convenience store", "Internet cafe", "Supermarket"])[i]).font(.headline).foregroundColor(.primary)
+                                                    Spacer()
+                                                }
+                                                .padding(.vertical, 13)
+                                            }
+                                            if i < 7 { Divider().padding(.leading, 48) }
+                                        }
+                                    }
+                                    .padding(.horizontal, 14).padding(.vertical, 6)
+                                    .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.92)))
+                                    }
+                                } else {
+                                    if pin != nil {
+                                        VStack(alignment: .leading, spacing: 10) {
+                                            Text(zh ? "已标记位置" : "Marked place").font(.title3.bold())
+                                            Text(message).font(.subheadline).foregroundColor(.gray)
+                                            HStack(spacing: 10) { Button(zh ? "路线" : "Route") { makeRoute() }; Button(zh ? "导航" : "Navigate") { showNavigation = true }; Button(zh ? "收藏" : "Save") { saveFavorite() }; Button(zh ? "分享" : "Share") { showShare = true }; Button(zh ? "附近" : "Nearby") { query = zh ? "餐厅" : "restaurant"; search() } }.font(.subheadline.bold())
+                                            if !routeText.isEmpty { Text(routeText).font(.subheadline).foregroundColor(.blue) }
+                                            HStack(spacing: 12) {
+                                                Button { locateMe() } label: { Text(zh ? "定位到我" : "Locate me").font(.headline).foregroundColor(.white).frame(maxWidth: .infinity).padding(.vertical, 13).background(RoundedRectangle(cornerRadius: 24).fill(Color.blue)) }
+                                                Button { copyPin() } label: { Text(zh ? "复制坐标" : "Copy coordinates").font(.headline).foregroundColor(.blue).frame(maxWidth: .infinity).padding(.vertical, 13).background(RoundedRectangle(cornerRadius: 24).fill(Color.blue.opacity(0.12))) }
+                                            }
+                                        }
+                                        .padding(16)
+                                        .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.92)))
+                                    }
+                                    if let viewed = decodePlace(lastViewed) {
+                                        Text(zh ? "Siri 建议" : "Siri Suggestions").font(.title3.bold())
+                                        Button { openPlace(viewed) } label: {
+                                            HStack(spacing: 12) {
+                                                Image(systemName: "mappin.circle.fill").font(.system(size: 34)).foregroundColor(.red)
+                                                VStack(alignment: .leading, spacing: 2) { Text(viewed.name).font(.headline).foregroundColor(.primary); Text(zh ? "最近查看" : "Recently viewed").font(.subheadline).foregroundColor(.gray) }
+                                                Spacer(); Image(systemName: "ellipsis").foregroundColor(.gray)
+                                            }
+                                            .padding(14).background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.92)))
+                                        }
+                                    }
+                                    Text(zh ? "地点" : "Places").font(.title3.bold())
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(alignment: .top, spacing: 18) {
+                                        Button { tapSavedPlace(isHome: false) } label: {
+                                            VStack(spacing: 8) {
+                                                Image(systemName: "briefcase.fill").font(.system(size: 34)).foregroundColor(.blue).frame(width: 82, height: 82).background(Circle().fill(Color.blue.opacity(0.14)))
+                                                Text(workPlace.isEmpty ? (zh ? "工作" : "Work") : savedPlaceName(workPlace)).font(.headline).foregroundColor(.primary).lineLimit(1).frame(width: 92)
+                                                Text(workPlace.isEmpty ? (zh ? "添加" : "Add") : placeDistanceText(workPlace)).font(.caption).foregroundColor(workPlace.isEmpty ? .blue : .gray).lineLimit(1)
+                                            }
+                                        }
+                                        .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in saveSavedPlace(isHome: false) })
+                                        Button { tapSavedPlace(isHome: true) } label: {
+                                            VStack(spacing: 8) {
+                                                Image(systemName: "house.fill").font(.system(size: 38)).foregroundColor(.white).frame(width: 92, height: 92).background(Circle().fill(Color(red: 0.05, green: 0.65, blue: 0.85)))
+                                                Text(homePlace.isEmpty ? (zh ? "家" : "Home") : savedPlaceName(homePlace)).font(.headline).foregroundColor(.primary).lineLimit(1).frame(width: 92)
+                                                Text(homePlace.isEmpty ? (zh ? "添加" : "Add") : placeDistanceText(homePlace)).font(.caption).foregroundColor(homePlace.isEmpty ? .blue : .gray).lineLimit(1)
+                                            }
+                                        }
+                                        .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in saveSavedPlace(isHome: true) })
+                                        if !schoolPlace.isEmpty {
+                                            Button { tapPinnedPlace(schoolPlace) } label: {
+                                                VStack(spacing: 8) {
+                                                    Image(systemName: "graduationcap.fill").font(.system(size: 36)).foregroundColor(.white).frame(width: 82, height: 82).background(Circle().fill(Color.brown))
+                                                    Text(savedPlaceName(schoolPlace)).font(.headline).foregroundColor(.primary).lineLimit(1).frame(width: 92)
+                                                    Text(placeDistanceText(schoolPlace)).font(.caption).foregroundColor(.gray)
+                                                }
+                                            }
+                                            .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in schoolPlace = ""; UserDefaults.standard.removeObject(forKey: "mapSchoolPlace") })
+                                        }
+                                        ForEach(pinnedPlaces, id: \.self) { item in
+                                            Button { tapPinnedPlace(item) } label: {
+                                                VStack(spacing: 8) {
+                                                    Image(systemName: "mappin.circle.fill").font(.system(size: 42)).foregroundColor(.red).frame(width: 82, height: 82).background(Circle().fill(Color.red.opacity(0.12)))
+                                                    Text(savedPlaceName(item)).font(.headline).foregroundColor(.primary).lineLimit(1).frame(width: 92)
+                                                    Text(placeDistanceText(item)).font(.caption).foregroundColor(.gray)
+                                                }
+                                            }
+                                            .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in pinnedPlaces.removeAll { $0 == item }; UserDefaults.standard.set(pinnedPlaces, forKey: "mapPinnedPlaces") })
+                                        }
+                                        Button { showAddPlace = true; addQuery = ""; addResults = []; DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { addFocused = true } } label: {
+                                            VStack(spacing: 8) {
+                                                Image(systemName: "plus").font(.system(size: 36, weight: .semibold)).foregroundColor(.blue).frame(width: 82, height: 82).background(Circle().fill(Color.blue.opacity(0.10)))
+                                                Text(zh ? "添加" : "Add").font(.headline).foregroundColor(.primary)
+                                                Text(zh ? "添加置顶" : "Pin a place").font(.caption).foregroundColor(.gray)
+                                            }
+                                        }
+                                    }
+                                    .padding(.vertical, 2)
+                                    }
+                                    HStack { Text(zh ? "最近搜索" : "Recent searches").font(.title3.bold()); Spacer(); if !searchHistory.isEmpty { Button(zh ? "清空" : "Clear") { searchHistory = []; UserDefaults.standard.removeObject(forKey: "mapSearchHistory") }.foregroundColor(.red) } }
+                                    if searchHistory.isEmpty {
+                                        Text(zh ? "暂无记录，搜索后会显示在这里" : "No history yet").foregroundColor(.gray)
+                                    } else {
+                                        VStack(spacing: 0) {
+                                            ForEach(Array(searchHistory.prefix(sheetLevel == 2 ? 6 : 3)), id: \.self) { item in
+                                                HStack(spacing: 12) {
+                                                    Image(systemName: "mappin.circle.fill").font(.system(size: 32)).foregroundColor(.red)
+                                                    Button { query = item; search() } label: { Text(item).font(.headline).foregroundColor(.primary); Spacer() }
+                                                    Menu {
+                                                        Button(role: .destructive) { searchHistory.removeAll { $0 == item }; UserDefaults.standard.set(searchHistory, forKey: "mapSearchHistory") } label: { Label(zh ? "删除" : "Delete", systemImage: "trash") }
+                                                    } label: { Image(systemName: "ellipsis").foregroundColor(.gray).frame(width: 36, height: 36) }
+                                                }
+                                                .padding(.vertical, 9)
+                                                if item != searchHistory.prefix(sheetLevel == 2 ? 6 : 3).last { Divider().padding(.leading, 44) }
+                                            }
+                                        }
+                                        .padding(.horizontal, 14).padding(.vertical, 6)
+                                        .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.92)))
+                                    }
+                                    if sheetLevel == 2 {
+                                        Text(zh ? "你的指南" : "Your guides").font(.title3.bold())
+                                        HStack(spacing: 14) {
+                                            VStack(alignment: .leading, spacing: 10) {
+                                                Image(systemName: "book.closed.fill").font(.system(size: 76)).foregroundColor(.gray).shadow(color: Color.black.opacity(0.18), radius: 8, x: 0, y: 5)
+                                                Spacer()
+                                                Text(zh ? "我的地点" : "My places").font(.headline)
+                                                Text(zh ? "\(myGuide.count) 个地点" : "\(myGuide.count) places").font(.subheadline).foregroundColor(.gray)
+                                            }
+                                            .padding(16).frame(maxWidth: .infinity, minHeight: 190, alignment: .leading)
+                                            .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.92)))
+                                            VStack(alignment: .leading, spacing: 10) {
+                                                Image(systemName: "star.fill").font(.system(size: 82)).foregroundColor(.orange).shadow(color: Color.orange.opacity(0.45), radius: 10, x: 0, y: 6)
+                                                Spacer()
+                                                Text(zh ? "常用" : "Favorites").font(.headline)
+                                                Text(zh ? "\(commonGuide.count) 个地点" : "\(commonGuide.count) places").font(.subheadline).foregroundColor(.gray)
+                                            }
+                                            .padding(16).frame(maxWidth: .infinity, minHeight: 190, alignment: .leading)
+                                            .background(RoundedRectangle(cornerRadius: 24).fill(Color.yellow.opacity(0.18)))
+                                        }
+                                        if !favorites.isEmpty {
+                                            VStack(spacing: 0) {
+                                                ForEach(favorites, id: \.self) { item in
+                                                    Button { query = item; sheetLevel = 1; search() } label: {
+                                                        HStack(spacing: 12) { Image(systemName: "star.circle.fill").font(.system(size: 30)).foregroundColor(.orange); Text(item).font(.headline).foregroundColor(.primary); Spacer(); Image(systemName: "chevron.right").foregroundColor(.gray) }
+                                                        .padding(.vertical, 10)
+                                                    }
+                                                    if item != favorites.last { Divider().padding(.leading, 42) }
+                                                }
+                                            }
+                                            .padding(.horizontal, 14).padding(.vertical, 6)
+                                            .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.92)))
+                                        }
+                                        VStack(alignment: .leading, spacing: 10) {
+                                            HStack(spacing: 10) {
+                                                Button { trackRecorder.toggle() } label: { Label(trackRecorder.recording ? (zh ? "停止轨迹" : "Stop track") : (zh ? "开始轨迹" : "Start track"), systemImage: trackRecorder.recording ? "stop.circle.fill" : "figure.walk").font(.headline).foregroundColor(trackRecorder.recording ? .red : .green) }
+                                                Spacer()
+                                                Button(zh ? "清除轨迹" : "Clear track") { trackRecorder.clear() }.font(.headline).foregroundColor(.gray).disabled(trackRecorder.points.isEmpty)
+                                            }
+                                            Text(trackRecorder.points.isEmpty ? (zh ? "行动轨迹只保存在本机，点开始轨迹后走过的路线会画在地图上" : "Track stays on this device. Start it to draw your path on the map.") : String(format: zh ? "轨迹 %.2f 公里 · %d:%02d · %d 个点" : "Track %.2f km · %d:%02d · %d points", trackRecorder.distance / 1000, trackRecorder.elapsed / 60, trackRecorder.elapsed % 60, trackRecorder.points.count)).font(.caption).foregroundColor(.gray)
+                                        }
+                                        .padding(16)
+                                        .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.92)))
+                                        Button { shareMyLocation() } label: { Label(zh ? "共享我的位置" : "Share my location", systemImage: "square.and.arrow.up").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 15).background(RoundedRectangle(cornerRadius: 24).fill(Color.blue.opacity(0.12))) }
+                                        Button { markMyLocation() } label: { Label(zh ? "标记我的位置" : "Mark my location", systemImage: "mappin.and.ellipse").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 15).background(RoundedRectangle(cornerRadius: 24).fill(Color.blue.opacity(0.12))) }
+                                        Button { clearPin(); sheetLevel = 0 } label: { Label(zh ? "清除标记" : "Clear mark", systemImage: "exclamationmark.bubble").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 15).background(RoundedRectangle(cornerRadius: 24).fill(Color.blue.opacity(0.12))) }
+                                        Button { message = pinPlace.isEmpty ? query : pinPlace; showShare = true } label: { Label(zh ? "报告问题" : "Report an issue", systemImage: "exclamationmark.bubble").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 15).background(RoundedRectangle(cornerRadius: 24).fill(Color.blue.opacity(0.12))) }
+                                        Text(zh ? "条款与条件 ›" : "Terms & Conditions ›").font(.caption).foregroundColor(.gray).frame(maxWidth: .infinity, alignment: .center)
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.bottom, 6)
+                        }
+                        .frame(height: mapLandscape ? nil : (searchFocused ? 520 : (sheetLevel == 2 ? 620 : 370)))
+                        .frame(maxHeight: mapLandscape ? .infinity : nil)
+                    }
                 }
-                Spacer()
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(pin == nil ? (zh ? "选个位置" : "Pick a place") : (zh ? "已标记位置" : "Marked place")).font(.title3.bold())
-                    Text(message.isEmpty ? (zh ? "搜索地点或经纬度，蓝点是你的位置" : "Search a place or coordinates. Blue dot is you.") : message)
-                        .font(.subheadline).foregroundColor(.gray)
-                    HStack(spacing: 12) {
-                        Button { locateMe() } label: {
-                            Text(zh ? "定位到我" : "Locate me").font(.headline).foregroundColor(.white)
-                                .frame(maxWidth: .infinity).padding(.vertical, 14)
-                                .background(RoundedRectangle(cornerRadius: 26).fill(Color.blue))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(mapLandscape ? 14 : 16)
+                .background(RoundedRectangle(cornerRadius: 36).fill(LinearGradient(colors: [Color.white.opacity(0.82), Color(red: 0.88, green: 0.96, blue: 0.92).opacity(0.78), Color(red: 0.86, green: 0.93, blue: 1).opacity(0.72)], startPoint: .topLeading, endPoint: .bottomTrailing)))
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 36))
+                .shadow(color: Color.black.opacity(0.14), radius: 18, x: 0, y: 6)
+                .offset(x: mapLandscape ? sheetDragOffset.width : 0, y: mapLandscape ? 0 : sheetDragOffset.height)
+                .frame(maxWidth: mapLandscape ? 390 : .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: mapLandscape ? .bottomLeading : .bottom)
+            }
+            .padding(.horizontal, 12).padding(.top, mapLandscape ? 8 : 10).padding(.bottom, mapLandscape ? 8 : 12)
+            .animation(.easeInOut(duration: 0.25), value: sheetLevel)
+            .onChange(of: searchFocused) { focused in if focused { sheetLevel = 2; showHistory = true } else { showHistory = false } }
+            .onChange(of: query) { _ in if searchFocused { searchLive() } }
+            if !compass.weatherText.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: compass.weatherIcon).foregroundColor(.orange)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(compass.weatherText.split(separator: " ").last.map(String.init) ?? compass.weatherText).font(.headline).foregroundColor(.black)
+                        if compass.aqi >= 0 { Text("AQI \(Int(compass.aqi.rounded()))").font(.caption2).foregroundColor(.gray) }
+                    }
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(Capsule().fill(Color.white.opacity(0.92)))
+                .shadow(color: Color.black.opacity(0.10), radius: 8, x: 0, y: 3)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: mapLandscape ? .topTrailing : .topLeading)
+                .padding(.top, 10).padding(.horizontal, 12).padding(.trailing, mapLandscape ? 72 : 0)
+                .allowsHitTesting(false)
+            }
+            Group {
+                if mapLandscape {
+                    HStack(spacing: 0) {
+                        Button { showModes = true } label: { Image(systemName: mapModeIconName).font(.system(size: 24, weight: .semibold)).foregroundColor(.black).frame(width: 58, height: 54) }
+                        .accessibilityLabel(zh ? "地图模式" : "Map mode")
+                        Divider().frame(height: 34)
+                        Button { locateMe() } label: { Image(systemName: "location.north.fill").font(.system(size: 23, weight: .semibold)).foregroundColor(.blue).frame(width: 58, height: 54) }
+                        .accessibilityLabel(zh ? "定位到我" : "Locate me")
+                    }
+                } else {
+                    VStack(spacing: 0) {
+                        Button { showModes = true } label: { Image(systemName: mapModeIconName).font(.system(size: 24, weight: .semibold)).foregroundColor(.black).frame(width: 54, height: 56) }
+                        .accessibilityLabel(zh ? "地图模式" : "Map mode")
+                        Divider().frame(width: 34)
+                        Button { locateMe() } label: { Image(systemName: "location.north.fill").font(.system(size: 23, weight: .semibold)).foregroundColor(.blue).frame(width: 54, height: 56) }
+                        .accessibilityLabel(zh ? "定位到我" : "Locate me")
+                    }
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 27).fill(Color.white.opacity(0.95)))
+            .shadow(color: Color.black.opacity(0.14), radius: 12, x: 0, y: 4)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            .padding(.trailing, mapLandscape ? 84 : 12)
+            .padding(.bottom, mapLandscape ? 12 : (searchFocused ? 660 : (sheetLevel == 2 ? 760 : (sheetLevel == 1 ? 510 : 126))))
+            }
+            if let item = selectedPlace, !navManager.navigating && !navManager.arrived {
+                ZStack(alignment: .bottom) {
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            ZStack {
+                                VStack(spacing: 2) {
+                                    Text(item.name).font(.title3.bold()).foregroundColor(.black).lineLimit(1)
+                                    if !item.subtitle.isEmpty { Text(item.subtitle).font(.subheadline).foregroundColor(.gray).lineLimit(1) }
+                                }
+                                HStack {
+                                    Button { message = item.name + "\n" + item.subtitle + "\n" + String(format: "%.6f, %.6f", item.latitude, item.longitude); showShare = true } label: { Image(systemName: "square.and.arrow.up").font(.headline).foregroundColor(.black).frame(width: 48, height: 48).background(Circle().fill(Color.white.opacity(0.92))).shadow(color: Color.black.opacity(0.10), radius: 8, x: 0, y: 3) }
+                                    .accessibilityLabel(zh ? "共享" : "Share")
+                                    Spacer()
+                                    Button { selectedPlace = nil } label: { Image(systemName: "xmark").font(.headline).foregroundColor(.black).frame(width: 48, height: 48).background(Circle().fill(Color.white.opacity(0.92))).shadow(color: Color.black.opacity(0.10), radius: 8, x: 0, y: 3) }
+                                    .accessibilityLabel(zh ? "关闭" : "Close")
+                                }
+                            }
+                            HStack(spacing: 12) {
+                                Button { navTransport = 0; showNavigation = true } label: { Label(placeDriveText.isEmpty ? (zh ? "驾车" : "Drive") : placeDriveText, systemImage: "car.fill").font(.headline).foregroundColor(.white).frame(maxWidth: .infinity).padding(.vertical, 15).background(RoundedRectangle(cornerRadius: 26).fill(Color.blue)) }
+                                Button { navTransport = 1; showNavigation = true } label: { Label(placeWalkText.isEmpty ? (zh ? "步行" : "Walk") : placeWalkText, systemImage: "figure.walk").font(.headline).foregroundColor(.blue).frame(maxWidth: .infinity).padding(.vertical, 15).background(RoundedRectangle(cornerRadius: 26).fill(Color.blue.opacity(0.12))) }
+                            }
+                            HStack(spacing: 10) {
+                                VStack(spacing: 3) { Text(zh ? "距离" : "Distance").font(.caption).foregroundColor(.gray); Text(placeDistanceText(encodePlace(item))).font(.headline).foregroundColor(.black).lineLimit(1) }.frame(maxWidth: .infinity)
+                                VStack(spacing: 3) { Text(zh ? "纬度" : "Latitude").font(.caption).foregroundColor(.gray); Text(String(format: "%.4f", item.latitude)).font(.headline).foregroundColor(.black) }.frame(maxWidth: .infinity)
+                                VStack(spacing: 3) { Text(zh ? "经度" : "Longitude").font(.caption).foregroundColor(.gray); Text(String(format: "%.4f", item.longitude)).font(.headline).foregroundColor(.black) }.frame(maxWidth: .infinity)
+                            }
+                            .padding(14).background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.72)))
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(zh ? "添加备注" : "Add a note").font(.headline).foregroundColor(.black)
+                                TextField(zh ? "只有你可以看到此处所写内容。" : "Only you can see what you write here.", text: $placeNote)
+                                    .onChange(of: placeNote) { _ in savePlaceNote(item) }
+                            }
+                            .padding(14).background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.72)))
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(zh ? "详细信息" : "Details").font(.headline).foregroundColor(.black)
+                                HStack { Text(zh ? "位置" : "Location").foregroundColor(.gray); Spacer(); Text(item.subtitle.isEmpty ? item.name : item.subtitle).foregroundColor(.black).lineLimit(2).multilineTextAlignment(.trailing) }
+                                HStack { Text(zh ? "坐标" : "Coordinates").foregroundColor(.gray); Spacer(); Text(String(format: "%.6f, %.6f", item.latitude, item.longitude)).foregroundColor(.black) }
+                                Button { message = item.name + "\n" + item.subtitle; showShare = true } label: { Label(zh ? "报告问题" : "Report an issue", systemImage: "exclamationmark.bubble").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 13).background(RoundedRectangle(cornerRadius: 22).fill(Color.blue.opacity(0.12))) }
+                                Button { addPinnedPlace(item); showToast(zh ? "已置顶" : "Pinned") } label: { Label(zh ? "置顶" : "Pin", systemImage: "pin.fill").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 13).background(RoundedRectangle(cornerRadius: 22).fill(Color.blue.opacity(0.12))) }
+                            }
+                            .padding(14).background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.72)))
+                            Spacer().frame(height: 74)
                         }
-                        Button { copyPin() } label: {
-                            Text(zh ? "复制坐标" : "Copy coordinates").font(.headline).foregroundColor(.blue)
-                                .frame(maxWidth: .infinity).padding(.vertical, 14)
-                                .background(RoundedRectangle(cornerRadius: 26).fill(Color.blue.opacity(0.12)))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(18)
+                    }
+                    HStack(spacing: 26) {
+                        Button { addToSelection = 0; showAddToPlace = true } label: { Image(systemName: "checkmark").font(.title3.bold()).foregroundColor(.black).frame(width: 52, height: 52) }
+                        .accessibilityLabel(zh ? "添加到地点" : "Add to places")
+                        Button { toggleCommonGuide(item) } label: { Image(systemName: commonGuide.contains(encodePlace(item)) ? "star.fill" : "star").font(.title3).foregroundColor(commonGuide.contains(encodePlace(item)) ? .black : .gray).frame(width: 52, height: 52) }
+                        .accessibilityLabel(zh ? "常用" : "Favorites")
+                        Menu {
+                            Button { navTransport = 0; showNavigation = true } label: { Label(zh ? "导航" : "Navigate", systemImage: "car.fill") }
+                            Button { makeRoute() } label: { Label(zh ? "路线" : "Route", systemImage: "arrow.triangle.turn.up.right.diamond") }
+                            Button { addToSelection = 1; showAddToPlace = true } label: { Label(zh ? "添加到指南" : "Add to guide", systemImage: "book.closed") }
+                            Button { toggleCommonGuide(item) } label: { Label(zh ? "常用" : "Favorites", systemImage: "star") }
+                            Button { addPinnedPlace(item); showToast(zh ? "已置顶" : "Pinned") } label: { Label(zh ? "置顶" : "Pin", systemImage: "pin") }
+                            Button { message = item.name + "\n" + item.subtitle + "\n" + String(format: "%.6f, %.6f", item.latitude, item.longitude); showShare = true } label: { Label(zh ? "共享" : "Share", systemImage: "square.and.arrow.up") }
+                            Button { message = item.name + "\n" + item.subtitle; showShare = true } label: { Label(zh ? "报告问题" : "Report an issue", systemImage: "exclamationmark.bubble") }
+                        } label: { Image(systemName: "ellipsis").font(.title3.bold()).foregroundColor(.black).frame(width: 52, height: 52) }
+                    }
+                    .padding(.horizontal, 18).padding(.vertical, 6)
+                    .background(Capsule().fill(Color.white.opacity(0.88)))
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .shadow(color: Color.black.opacity(0.16), radius: 16, x: 0, y: 6)
+                    .padding(.bottom, 12)
+                }
+                .background(RoundedRectangle(cornerRadius: 36).fill(LinearGradient(colors: [Color.white.opacity(0.92), Color(red: 0.90, green: 0.97, blue: 0.92).opacity(0.90), Color(red: 0.88, green: 0.94, blue: 1).opacity(0.88)], startPoint: .topLeading, endPoint: .bottomTrailing)))
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 36))
+                .shadow(color: Color.black.opacity(0.16), radius: 20, x: 0, y: 8)
+                .frame(maxWidth: mapLandscape ? 410 : .infinity, maxHeight: mapLandscape ? .infinity : 650, alignment: .bottom)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: mapLandscape ? .leading : .bottom)
+                .padding(.horizontal, 8).padding(.top, mapLandscape ? 8 : 0).padding(.bottom, mapLandscape ? 8 : 76)
+                .transition(.move(edge: mapLandscape ? .leading : .bottom).combined(with: .opacity))
+            }
+            if showAddToPlace, let item = selectedPlace, !navManager.navigating && !navManager.arrived {
+                ZStack(alignment: .bottom) {
+                    Color.black.opacity(0.16).ignoresSafeArea().onTapGesture { showAddToPlace = false }
+                    VStack(alignment: .leading, spacing: 16) {
+                        ZStack {
+                            VStack(spacing: 2) { Text(zh ? "添加到地点" : "Add to Places").font(.headline).foregroundColor(.black); Text(item.name).font(.subheadline).foregroundColor(.gray).lineLimit(1) }
+                            HStack {
+                                Button { showAddToPlace = false } label: { Image(systemName: "xmark").font(.headline).foregroundColor(.black).frame(width: 52, height: 52).background(Circle().fill(Color.white)).shadow(color: Color.black.opacity(0.10), radius: 8, x: 0, y: 3) }
+                                Spacer()
+                                Button { addToGuide(addToSelection, item); showAddToPlace = false } label: { Image(systemName: "checkmark").font(.headline.bold()).foregroundColor(.white).frame(width: 52, height: 52).background(Circle().fill(Color.blue)) }
+                            }
+                        }
+                        Button { addToSelection = 0 } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: "mappin.circle.fill").font(.system(size: 34)).foregroundColor(.purple)
+                                Text(zh ? "地点" : "Places").font(.headline).foregroundColor(.black); Spacer()
+                                Image(systemName: addToSelection == 0 ? "checkmark.circle.fill" : "circle").font(.title3).foregroundColor(addToSelection == 0 ? .blue : .gray)
+                            }.padding(14).background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.94)))
+                        }
+                        Text(zh ? "指南" : "Guides").font(.subheadline).foregroundColor(.gray)
+                        Button { addToSelection = 1 } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: "book.closed.fill").font(.system(size: 34)).foregroundColor(.gray).frame(width: 52, height: 52).background(RoundedRectangle(cornerRadius: 14).fill(Color.gray.opacity(0.12)))
+                                VStack(alignment: .leading, spacing: 2) { Text(zh ? "我的地点" : "My places").font(.headline).foregroundColor(.black); Text(zh ? "\(myGuide.count) 个地点" : "\(myGuide.count) places").font(.subheadline).foregroundColor(.gray) }
+                                Spacer(); Image(systemName: addToSelection == 1 ? "checkmark.circle.fill" : "circle").font(.title3).foregroundColor(addToSelection == 1 ? .blue : .gray)
+                            }.padding(14).background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.94)))
+                        }
+                        Button { addToSelection = 2 } label: {
+                            HStack(spacing: 14) {
+                                Image(systemName: "star.fill").font(.system(size: 36)).foregroundColor(.orange).frame(width: 52, height: 52).background(RoundedRectangle(cornerRadius: 14).fill(Color.yellow.opacity(0.20)))
+                                VStack(alignment: .leading, spacing: 2) { Text(zh ? "常用" : "Favorites").font(.headline).foregroundColor(.black); Text(zh ? "\(commonGuide.count) 个地点" : "\(commonGuide.count) places").font(.subheadline).foregroundColor(.gray) }
+                                Spacer(); Image(systemName: addToSelection == 2 ? "checkmark.circle.fill" : "circle").font(.title3).foregroundColor(addToSelection == 2 ? .blue : .gray)
+                            }.padding(14).background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.94)))
+                        }
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(18)
+                    .background(RoundedRectangle(cornerRadius: 36).fill(Color(red: 0.96, green: 0.97, blue: 0.98).opacity(0.98)))
+                    .shadow(color: Color.black.opacity(0.16), radius: 20, x: 0, y: 8)
+                    .frame(maxWidth: mapLandscape ? 410 : .infinity, maxHeight: mapLandscape ? .infinity : 560, alignment: .bottom)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: mapLandscape ? .leading : .bottom)
+                    .padding(.horizontal, 8).padding(.top, mapLandscape ? 8 : 0).padding(.bottom, mapLandscape ? 8 : 76)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if !toastText.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "star.fill").foregroundColor(.black)
+                    Text(toastText).font(.subheadline.bold()).foregroundColor(.black)
+                }
+                .padding(.horizontal, 18).padding(.vertical, 13)
+                .background(Capsule().fill(Color.white.opacity(0.92)))
+                .background(.ultraThinMaterial, in: Capsule())
+                .shadow(color: Color.black.opacity(0.16), radius: 14, x: 0, y: 5)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, 92)
+                .transition(.opacity)
+            }
+            if showAddPlace && !navManager.navigating && !navManager.arrived {
+                VStack(alignment: .leading, spacing: 16) {
+                    ZStack {
+                        Text(zh ? "添加置顶" : "Pin a Place").font(.headline).foregroundColor(.black)
+                        HStack {
+                            Spacer()
+                            Button { dictation.stop(finish: false); showAddPlace = false; addFocused = false } label: { Image(systemName: "checkmark").font(.headline.bold()).foregroundColor(.white).frame(width: 52, height: 52).background(Circle().fill(Color.blue)) }
+                            .accessibilityLabel(zh ? "完成" : "Done")
                         }
                     }
+                    HStack(spacing: 10) {
+                        Image(systemName: "magnifyingglass").foregroundColor(.gray)
+                        TextField(zh ? "搜索地点" : "Search places", text: $addQuery, onCommit: searchAddPlaces)
+                            .focused($addFocused)
+                            .autocapitalization(.none).disableAutocorrection(true)
+                        Button { if dictation.listening && dictationTarget == 1 { dictation.stop(finish: true) } else { startDictation(target: 1) } } label: { Image(systemName: "mic.fill").font(.headline).foregroundColor(dictation.listening && dictationTarget == 1 ? .white : .gray).frame(width: 34, height: 34).background(Circle().fill(dictation.listening && dictationTarget == 1 ? Color.blue : Color.clear)) }
+                        .accessibilityLabel(zh ? "听写搜索" : "Dictate search")
+                        if !addQuery.isEmpty {
+                            Button { addQuery = ""; addResults = [] } label: { Image(systemName: "xmark.circle.fill").foregroundColor(.gray) }
+                            .accessibilityLabel(zh ? "清除" : "Clear")
+                        }
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 13)
+                    .background(Capsule().fill(Color.white.opacity(0.92)))
+                    .overlay(Capsule().stroke(Color.gray.opacity(0.18), lineWidth: 1))
+                    .onChange(of: addQuery) { _ in searchAddPlaces() }
+                    if addQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(zh ? "建议" : "Suggestions").font(.subheadline).foregroundColor(.gray)
+                        HStack(spacing: 14) {
+                            Image(systemName: "tram.fill").foregroundColor(.white).frame(width: 44, height: 44).background(Circle().fill(Color.blue))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(zh ? "附近的公共交通" : "Nearby transit").font(.headline).foregroundColor(.primary)
+                                Text(zh ? "所有附近出行方式选项" : "All nearby travel options").font(.subheadline).foregroundColor(.gray)
+                            }
+                            Spacer()
+                            Button { addQuery = zh ? "公共交通" : "transit"; searchAddPlaces() } label: { Image(systemName: "pin").font(.title3).foregroundColor(.blue).frame(width: 44, height: 44) }
+                            .accessibilityLabel(zh ? "搜索附近公共交通" : "Search nearby transit")
+                        }
+                        .padding(14)
+                        .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.92)))
+                    } else if addResults.isEmpty {
+                        Text(zh ? "正在搜索…" : "Searching…").foregroundColor(.gray).padding(.top, 8)
+                    } else {
+                        ScrollView(showsIndicators: false) {
+                            VStack(spacing: 0) {
+                                ForEach(addResults) { item in
+                                    HStack(spacing: 14) {
+                                        Image(systemName: "mappin.circle.fill").font(.system(size: 38)).foregroundColor(.red)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(item.name).font(.headline).foregroundColor(.primary).lineLimit(1)
+                                            if !item.subtitle.isEmpty { Text(item.subtitle).font(.subheadline).foregroundColor(.gray).lineLimit(2) }
+                                        }
+                                        Spacer()
+                                        Button { selectedAddResult = item; detailLabel = item.name; detailType = 0; addToContactCard = true } label: {
+                                            Image(systemName: isPinned(item) ? "pin.fill" : "pin").font(.title3).foregroundColor(.blue).frame(width: 48, height: 48)
+                                        }
+                                        .accessibilityLabel(zh ? "置顶 \(item.name)" : "Pin \(item.name)")
+                                    }
+                                    .padding(.vertical, 12)
+                                    if item.id != addResults.last?.id { Divider().padding(.leading, 52) }
+                                }
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.94)))
+                        }
+                    }
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(18)
+                .background(RoundedRectangle(cornerRadius: 36).fill(Color(red: 0.96, green: 0.97, blue: 0.98).opacity(0.98)))
+                .shadow(color: Color.black.opacity(0.16), radius: 20, x: 0, y: 8)
+                .frame(maxWidth: mapLandscape ? 400 : .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: mapLandscape ? .leading : .center)
+                .padding(.horizontal, 8).padding(.top, mapLandscape ? 8 : 54).padding(.bottom, 8)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if let item = selectedAddResult, !navManager.navigating && !navManager.arrived {
+                ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: mapLandscape ? 12 : 18) {
+                    ZStack {
+                        Text(zh ? "详细信息" : "Details").font(.headline).foregroundColor(.black)
+                        HStack {
+                            Button { selectedAddResult = nil } label: { Image(systemName: "xmark").font(.headline).foregroundColor(.black).frame(width: 52, height: 52).background(Circle().fill(Color.white)).shadow(color: Color.black.opacity(0.10), radius: 8, x: 0, y: 3) }
+                            .accessibilityLabel(zh ? "取消" : "Cancel")
+                            Spacer()
+                            Button { confirmPlaceDetail(item) } label: { Image(systemName: "checkmark").font(.headline.bold()).foregroundColor(.white).frame(width: 52, height: 52).background(Circle().fill(Color.blue)) }
+                            .accessibilityLabel(zh ? "完成" : "Done")
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(zh ? "标签" : "Label").font(.subheadline).foregroundColor(.gray)
+                        HStack(spacing: 12) {
+                            Image(systemName: detailType == 1 ? "house.fill" : (detailType == 2 ? "briefcase.fill" : (detailType == 3 ? "graduationcap.fill" : "mappin.circle.fill"))).font(.system(size: 34)).foregroundColor(detailType == 1 ? Color(red: 0.05, green: 0.65, blue: 0.85) : (detailType == 0 ? .red : .brown))
+                            TextField(zh ? "标签" : "Label", text: $detailLabel).font(.headline)
+                        }
+                        .padding(14)
+                        .background(RoundedRectangle(cornerRadius: 26).fill(Color.white.opacity(0.94)))
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(zh ? "地址" : "Address").font(.subheadline).foregroundColor(.gray)
+                        Text(item.subtitle.isEmpty ? item.name : item.subtitle).font(.headline).foregroundColor(.gray)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                            .background(RoundedRectangle(cornerRadius: 26).fill(Color.white.opacity(0.94)))
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(zh ? "类型" : "Type").font(.subheadline).foregroundColor(.gray)
+                        VStack(spacing: 0) {
+                            ForEach(0..<4, id: \.self) { i in
+                                Button { detailType = i } label: {
+                                    HStack(spacing: 14) {
+                                        Image(systemName: ["mappin.circle.fill", "house.fill", "briefcase.fill", "graduationcap.fill"][i]).font(.system(size: 32)).foregroundColor([Color.red, Color(red: 0.05, green: 0.65, blue: 0.85), Color.brown, Color.brown][i])
+                                        Text([zh ? "地点" : "Place", zh ? "我的家" : "My home", zh ? "我的工作地点" : "My work", zh ? "我的学校" : "My school"][i]).font(.headline).foregroundColor(.primary)
+                                        Spacer()
+                                        if detailType == i { Image(systemName: "checkmark").font(.headline.bold()).foregroundColor(.blue) }
+                                    }
+                                    .padding(.vertical, 13)
+                                }
+                                if i < 3 { Divider().padding(.leading, 46) }
+                            }
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: 26).fill(Color.white.opacity(0.94)))
+                    }
+                    if detailType > 0 {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text(zh ? "添加到联系人名片" : "Add to contact card").font(.headline)
+                                Spacer()
+                                Toggle("", isOn: $addToContactCard).labelsHidden().tint(.green)
+                            }
+                            .padding(16)
+                            .background(RoundedRectangle(cornerRadius: 26).fill(Color.white.opacity(0.94)))
+                            Text(zh ? "此地址将在本机保存为“\(detailType == 1 ? "家" : (detailType == 2 ? "工作地址" : "学校"))”。" : "This address will be saved on this device.").font(.subheadline).foregroundColor(.gray)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(zh ? "共享到达时间" : "Share arrival time").font(.subheadline).foregroundColor(.gray)
+                        Button { message = detailLabel.isEmpty ? item.name : detailLabel; showShare = true } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "person.crop.circle.fill").font(.system(size: 32)).foregroundColor(.blue)
+                                Text(zh ? "添加联系人" : "Add contact").font(.headline).foregroundColor(.blue)
+                                Spacer()
+                            }
+                            .padding(14)
+                            .background(RoundedRectangle(cornerRadius: 26).fill(Color.white.opacity(0.94)))
+                        }
+                        Text(zh ? "每次导航至此置顶地点时，可共享到达时间。" : "Share your arrival time when navigating to this pinned place.").font(.subheadline).foregroundColor(.gray)
+                    }
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(18)
-                .background(RoundedRectangle(cornerRadius: 28).fill(Color.white.opacity(0.95)))
-                .shadow(color: Color.black.opacity(0.12), radius: 16, x: 0, y: 6)
+                .background(RoundedRectangle(cornerRadius: 36).fill(Color(red: 0.96, green: 0.97, blue: 0.98).opacity(0.99)))
+                .shadow(color: Color.black.opacity(0.16), radius: 20, x: 0, y: 8)
+                .frame(maxWidth: mapLandscape ? 400 : .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: mapLandscape ? .leading : .center)
+                .padding(.horizontal, 8).padding(.top, mapLandscape ? 8 : 54).padding(.bottom, 8)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 12).ignoresSafeArea(.keyboard, edges: .bottom)
+            if showModes && !navManager.navigating && !navManager.arrived {
+                ZStack(alignment: .bottom) {
+                    Color.black.opacity(0.18).ignoresSafeArea().onTapGesture { showModes = false }
+                    VStack(spacing: 20) {
+                        ZStack {
+                            Text(zh ? "地图模式" : "Map Mode").font(.title3.bold()).foregroundColor(.black)
+                            HStack {
+                                Spacer()
+                                Button { showModes = false } label: { Image(systemName: "xmark").font(.headline).foregroundColor(.black).frame(width: 44, height: 44).background(Circle().fill(Color.white)).shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 3) }
+                                .accessibilityLabel(zh ? "关闭" : "Close")
+                            }
+                        }
+                        HStack(alignment: .top, spacing: 10) {
+                            ForEach(0..<4, id: \.self) { i in
+                                Button { mapMode = i; UserDefaults.standard.set(i, forKey: "mapMode"); showModes = false } label: {
+                                    VStack(spacing: 9) {
+                                        mapModeThumbnail(i)
+                                            .overlay(RoundedRectangle(cornerRadius: 18).stroke(mapMode == i ? Color.blue : Color.gray.opacity(0.25), lineWidth: mapMode == i ? 3 : 1))
+                                        Text([zh ? "探索" : "Explore", zh ? "驾车" : "Driving", zh ? "公共交通" : "Transit", zh ? "卫星" : "Satellite"][i]).font(.subheadline).foregroundColor(.black).lineLimit(1)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        Text(zh ? "高德地图\n和其他数据提供商" : "Gaode Map\nand other data providers").font(.caption).foregroundColor(.gray).multilineTextAlignment(.center)
+                    }
+                    .padding(mapLandscape ? 14 : 20)
+                    .background(RoundedRectangle(cornerRadius: 34).fill(LinearGradient(colors: [Color.white.opacity(0.86), Color(red: 0.88, green: 0.96, blue: 0.92).opacity(0.82), Color(red: 0.86, green: 0.93, blue: 1).opacity(0.78)], startPoint: .topLeading, endPoint: .bottomTrailing)))
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 34))
+                    .shadow(color: Color.black.opacity(0.18), radius: 20, x: 0, y: 8)
+                    .frame(maxWidth: mapLandscape ? 560 : nil)
+                    .frame(maxWidth: .infinity, alignment: mapLandscape ? .leading : .center)
+                    .padding(.leading, 12).padding(.trailing, mapLandscape ? 96 : 12).padding(.bottom, 12)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if (dictation.listening || dictation.starting || !dictation.errorText.isEmpty) && !navManager.navigating && !navManager.arrived {
+                ZStack(alignment: .bottom) {
+                    Color.black.opacity(0.12).ignoresSafeArea().onTapGesture { dictation.stop(finish: false); dictation.clearError() }
+                    VStack(alignment: .leading, spacing: mapLandscape ? 6 : 14) {
+                        HStack {
+                            Button { dictation.stop(finish: false); dictation.clearError() } label: { Image(systemName: "xmark").font(.headline).foregroundColor(.black).frame(width: mapLandscape ? 36 : 44, height: mapLandscape ? 36 : 44).background(Circle().fill(Color.gray.opacity(0.12))) }
+                            .accessibilityLabel(zh ? "取消听写" : "Cancel dictation")
+                            Spacer()
+                        }
+                        Image(systemName: "mic.fill").font(.system(size: mapLandscape ? 28 : 54, weight: .semibold)).foregroundColor(.blue).frame(maxWidth: .infinity, alignment: .center)
+                        Text(zh ? "听写" : "Dictation").font(mapLandscape ? .headline : .title2.bold()).foregroundColor(.black)
+                        Text(dictation.errorText.isEmpty ? (dictation.starting ? (zh ? "正在打开听写…" : "Starting dictation…") : (zh ? "正在听，说出地点名称。" : "Listening. Say a place name.")) : dictation.errorText).font(mapLandscape ? .subheadline : .headline).foregroundColor(.gray)
+                        Text(dictation.transcript.isEmpty ? (zh ? "例如：广州" : "For example: Guangzhou") : dictation.transcript).font(.title3.bold()).foregroundColor(dictation.transcript.isEmpty ? .gray : .black).frame(maxWidth: .infinity, alignment: .leading).padding(mapLandscape ? 10 : 16).background(RoundedRectangle(cornerRadius: 24).fill(Color.gray.opacity(0.10)))
+                        Text(zh ? "需要时，“听写”会将语音输入发送给 Apple 以处理你的请求。" : "When needed, dictation sends your voice input to Apple to process your request.").font(mapLandscape ? .caption2 : .caption).foregroundColor(.gray)
+                        Button {
+                            if dictation.errorText.isEmpty { dictation.stop(finish: true) } else { dictation.clearError() }
+                        } label: {
+                            Text(dictation.errorText.isEmpty ? (dictationTarget == 0 ? (zh ? "完成搜索" : "Done and search") : (zh ? "完成" : "Done")) : (zh ? "知道了" : "OK")).font(.headline).foregroundColor(.white).frame(maxWidth: .infinity).padding(.vertical, mapLandscape ? 10 : 16).background(RoundedRectangle(cornerRadius: 28).fill(Color.blue))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(mapLandscape ? 16 : 20)
+                    .background(RoundedRectangle(cornerRadius: 36).fill(Color.white.opacity(0.98)))
+                    .shadow(color: Color.black.opacity(0.18), radius: 20, x: 0, y: 8)
+                    .frame(maxWidth: mapLandscape ? 400 : .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: mapLandscape ? .leading : .bottom)
+                    .padding(.horizontal, 8).padding(.top, mapLandscape ? 8 : 0).padding(.bottom, 8)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if navManager.navigating || navManager.arrived {
+                VStack(spacing: navCompact ? 6 : 12) {
+                    HStack(spacing: navCompact ? 12 : 18) {
+                        if navManager.arrived {
+                            Image(systemName: "checkmark.circle.fill").font(.system(size: navCompact ? 36 : 48, weight: .bold)).foregroundColor(.green)
+                        } else if navManager.instruction.contains("出发") {
+                            ZStack {
+                                Circle().stroke(Color.white, lineWidth: 4).frame(width: navCompact ? 44 : 58, height: navCompact ? 44 : 58)
+                                Circle().fill(Color.white).frame(width: navCompact ? 11 : 14, height: navCompact ? 11 : 14).offset(x: navCompact ? -8 : -10)
+                                Image(systemName: "arrow.right").font(.system(size: navCompact ? 23 : 30, weight: .bold)).foregroundColor(.white).offset(x: navCompact ? 12 : 16)
+                            }
+                            .frame(width: navCompact ? 48 : 64, height: navCompact ? 48 : 64)
+                        } else {
+                            Image(systemName: navManager.instruction.contains("左") ? "arrow.turn.up.left" : (navManager.instruction.contains("右") ? "arrow.turn.up.right" : "arrow.up")).font(.system(size: navCompact ? 34 : 46, weight: .bold)).foregroundColor(.white).frame(width: navCompact ? 48 : 64, height: navCompact ? 48 : 64)
+                        }
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(navManager.instruction).font(.system(size: navCompact ? 20 : 24, weight: .bold)).foregroundColor(.white).lineLimit(2)
+                            if !navManager.arrived && navManager.distanceToTurn > 0 {
+                                Text(navManager.distanceToTurn < 1000 ? (zh ? "前方 \(Int(navManager.distanceToTurn)) 米" : "In \(Int(navManager.distanceToTurn)) m") : String(format: zh ? "前方 %.1f 公里" : "In %.1f km", navManager.distanceToTurn / 1000)).font(.subheadline).foregroundColor(Color.white.opacity(0.75))
+                            }
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, navCompact ? 16 : 22).padding(.vertical, navCompact ? 10 : 20)
+                    .background(RoundedRectangle(cornerRadius: navCompact ? 24 : 32).fill(Color.black.opacity(0.92)))
+                    .shadow(color: Color.black.opacity(0.28), radius: 18, x: 0, y: 8)
+                    HStack {
+                        Button { navRecenterID += 1 } label: {
+                            ZStack {
+                                Circle().fill(Color(red: 0.10, green: 0.38, blue: 0.42).opacity(0.88))
+                                ZStack {
+                                    ForEach(0..<12, id: \.self) { i in
+                                        Rectangle().fill(Color.white.opacity(i % 3 == 0 ? 0.95 : 0.65)).frame(width: 2, height: i % 3 == 0 ? 9 : 6).offset(y: navCompact ? -21 : -29).rotationEffect(.degrees(Double(i * 30)))
+                                    }
+                                    Image(systemName: "triangle.fill").font(.system(size: 10, weight: .bold)).foregroundColor(.red).offset(y: navCompact ? -22 : -30)
+                                }
+                                .rotationEffect(.degrees(-navManager.headingDegrees))
+                                Text((zh ? ["北", "东北", "东", "东南", "南", "西南", "西", "西北"] : ["N", "NE", "E", "SE", "S", "SW", "W", "NW"])[Int((navManager.headingDegrees + 22.5) / 45) % 8]).font(.system(size: navCompact ? 18 : 24, weight: .semibold)).foregroundColor(.white)
+                            }
+                            .frame(width: navCompact ? 56 : 76, height: navCompact ? 56 : 76)
+                            .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1))
+                            .shadow(color: Color.black.opacity(0.22), radius: 10, x: 0, y: 4)
+                        }
+                        .accessibilityLabel(zh ? "方向 \((["北", "东北", "东", "东南", "南", "西南", "西", "西北"])[Int((navManager.headingDegrees + 22.5) / 45) % 8])" : "Direction")
+                        Spacer()
+                    }
+                    Spacer()
+                    if !showNavPanel {
+                    HStack(alignment: .bottom) {
+                        VStack(spacing: navCompact ? 6 : 10) {
+                            VStack(spacing: 0) {
+                                Text("\(Int(navManager.currentSpeedKmh.rounded()))").font(.system(size: navCompact ? 20 : 27, weight: .bold)).foregroundColor(.white).lineLimit(1).minimumScaleFactor(0.7)
+                                Text("km/h").font(.caption2).foregroundColor(Color.white.opacity(0.75))
+                            }
+                            .frame(width: navCompact ? 54 : 72, height: navCompact ? 54 : 72)
+                            .background(Circle().fill(Color(red: 0.16, green: 0.25, blue: 0.36).opacity(0.88)))
+                            .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1))
+                            Button { navRecenterID += 1 } label: { Image(systemName: "location.north.fill").font(.system(size: navCompact ? 22 : 30, weight: .bold)).foregroundColor(Color(red: 0.35, green: 0.85, blue: 1)).frame(width: navCompact ? 48 : 64, height: navCompact ? 48 : 64).background(Circle().fill(Color(red: 0.16, green: 0.25, blue: 0.36).opacity(0.88))).overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1)) }
+                            .accessibilityLabel(zh ? "定位到我" : "Locate me")
+                        }
+                        Spacer()
+                        VStack(spacing: navCompact ? 6 : 10) {
+                            Button { navOverviewID += 1 } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").font(.title3.bold()).foregroundColor(.white).frame(width: navCompact ? 44 : 54, height: navCompact ? 44 : 54).background(Circle().fill(Color(red: 0.16, green: 0.25, blue: 0.36).opacity(0.88))) }
+                            .accessibilityLabel(zh ? "路线预览" : "Route overview")
+                            Button { navManager.toggleVoice() } label: { Image(systemName: navManager.voiceOn ? "speaker.wave.2.fill" : "speaker.slash.fill").font(.title3).foregroundColor(.white).frame(width: navCompact ? 44 : 54, height: navCompact ? 44 : 54).background(Circle().fill(Color(red: 0.16, green: 0.25, blue: 0.36).opacity(0.88))) }
+                            .accessibilityLabel(zh ? "语音播报" : "Voice guidance")
+                        }
+                    }
+                    }
+                    VStack(spacing: navCompact ? 8 : 14) {
+                    HStack(spacing: 0) {
+                        VStack(spacing: navCompact ? 2 : 4) {
+                            Text(Date().addingTimeInterval(navManager.remainingTime), style: .time).font(.system(size: navCompact ? 25 : 34, weight: .semibold)).foregroundColor(.white).lineLimit(1).minimumScaleFactor(0.7)
+                            Text(zh ? "到达" : "Arrival").font(navCompact ? .caption : .subheadline).foregroundColor(Color.white.opacity(0.65))
+                        }
+                        .frame(maxWidth: .infinity)
+                        VStack(spacing: navCompact ? 2 : 4) {
+                            Text(navManager.remainingTime >= 3600 ? String(format: "%d:%02d", Int(navManager.remainingTime / 3600), Int(navManager.remainingTime.truncatingRemainder(dividingBy: 3600) / 60)) : "\(max(0, Int(ceil(navManager.remainingTime / 60))))").font(.system(size: navCompact ? 25 : 34, weight: .semibold)).foregroundColor(.white).lineLimit(1).minimumScaleFactor(0.7)
+                            Text(zh ? (navManager.remainingTime >= 3600 ? "小时" : "分钟") : (navManager.remainingTime >= 3600 ? "Hours" : "Minutes")).font(navCompact ? .caption : .subheadline).foregroundColor(Color.white.opacity(0.65))
+                        }
+                        .frame(maxWidth: .infinity)
+                        VStack(spacing: navCompact ? 2 : 4) {
+                            Text(navManager.remainingDistance < 1000 ? "\(Int(navManager.remainingDistance))" : (navManager.remainingDistance < 10000 ? String(format: "%.1f", navManager.remainingDistance / 1000) : "\(Int((navManager.remainingDistance / 1000).rounded()))")).font(.system(size: navCompact ? 25 : 34, weight: .semibold)).foregroundColor(.white).lineLimit(1).minimumScaleFactor(0.7)
+                            Text(zh ? (navManager.remainingDistance < 1000 ? "米" : "公里") : (navManager.remainingDistance < 1000 ? "Meters" : "Kilometers")).font(navCompact ? .caption : .subheadline).foregroundColor(Color.white.opacity(0.65))
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { withAnimation(.easeInOut(duration: 0.25)) { showNavPanel.toggle() } }
+                    .gesture(DragGesture().onEnded { value in withAnimation(.easeInOut(duration: 0.25)) { if value.translation.height < -30 { showNavPanel = true } else if value.translation.height > 30 { showNavPanel = false } } })
+                    if showNavPanel {
+                        HStack(spacing: 14) {
+                            Image(systemName: "mappin.circle.fill").font(.system(size: navCompact ? 26 : 34)).foregroundColor(.red)
+                            Text(navManager.destinationName.isEmpty ? (zh ? "目的地" : "Destination") : navManager.destinationName).font(.headline).foregroundColor(.white).lineLimit(1)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 16).padding(.vertical, navCompact ? 9 : 14)
+                        .background(RoundedRectangle(cornerRadius: 20).fill(Color.white.opacity(0.10)))
+                        VStack(spacing: 0) {
+                            Button { showShare = true } label: {
+                                HStack(spacing: 14) {
+                                    Image(systemName: "person.crop.circle.badge.plus").font(.title2).foregroundColor(.green).frame(width: 34)
+                                    Text(zh ? "共享到达时间" : "Share ETA").font(.headline).foregroundColor(.white)
+                                    Spacer()
+                                    Image(systemName: "chevron.right").foregroundColor(Color.white.opacity(0.55))
+                                }
+                                .padding(.vertical, navCompact ? 9 : 15)
+                            }
+                            Divider().background(Color.white.opacity(0.18))
+                            Button { navManager.toggleVoice() } label: {
+                                HStack(spacing: 14) {
+                                    Image(systemName: navManager.voiceOn ? "speaker.wave.2.fill" : "speaker.slash.fill").font(.title2).foregroundColor(Color.white.opacity(0.75)).frame(width: 34)
+                                    Text(zh ? "语音控制" : "Voice controls").font(.headline).foregroundColor(.white)
+                                    Spacer()
+                                    Text(navManager.voiceOn ? (zh ? "开" : "On") : (zh ? "关" : "Off")).font(.headline).foregroundColor(navManager.voiceOn ? Color(red: 0.35, green: 0.85, blue: 1) : Color.white.opacity(0.55))
+                                }
+                                .padding(.vertical, navCompact ? 9 : 15)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .background(RoundedRectangle(cornerRadius: 20).fill(Color.white.opacity(0.08)))
+                        Button { navManager.stop(); showNavigation = false; showNavPanel = false } label: {
+                            Text(navManager.arrived ? (zh ? "完成" : "Done") : (zh ? "结束路线" : "End route")).font(.headline).foregroundColor(.white).frame(maxWidth: .infinity).padding(.vertical, navCompact ? 11 : 17).background(RoundedRectangle(cornerRadius: 28).fill(Color(red: 1, green: 0.32, blue: 0.36)))
+                        }
+                    }
+                    }
+                    .padding(.horizontal, showNavPanel ? 18 : 0).padding(.vertical, navCompact ? 12 : 22)
+                    .background(RoundedRectangle(cornerRadius: showNavPanel ? 36 : 44).fill(Color(red: 0.16, green: 0.25, blue: 0.36).opacity(0.92)))
+                    .shadow(color: Color.black.opacity(0.25), radius: 18, x: 0, y: 8)
+                }
+                .padding(.horizontal, navCompact ? 10 : 14).padding(.top, navCompact ? 6 : 10).padding(.bottom, navCompact ? 6 : 12)
+                .transition(.opacity)
+            }
+            if showNavigation && !navManager.navigating && !navManager.arrived {
+                VStack(spacing: 16) {
+                    if navManager.navigating || navManager.arrived {
+                        HStack(alignment: .top, spacing: 14) {
+                            Image(systemName: navManager.arrived ? "checkmark.circle.fill" : "arrow.turn.up.right").font(.system(size: 34, weight: .bold)).foregroundColor(navManager.arrived ? .green : .blue)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(navManager.instruction).font(.title3.bold()).foregroundColor(.black)
+                                if !navManager.arrived {
+                                    Text(String(format: zh ? "前方 %@ · 还剩 %@ · 约 %d 分钟" : "In %@ · %@ left · about %d min", navManager.distanceToTurn < 1000 ? "\(Int(navManager.distanceToTurn)) \(zh ? "米" : "m")" : String(format: "%.1f %@", navManager.distanceToTurn / 1000, zh ? "公里" : "km"), navManager.remainingDistance < 1000 ? "\(Int(navManager.remainingDistance)) \(zh ? "米" : "m")" : String(format: "%.1f %@", navManager.remainingDistance / 1000, zh ? "公里" : "km"), max(1, Int((navManager.remainingTime / 60).rounded())))).font(.subheadline).foregroundColor(.gray)
+                                }
+                                if !navManager.destinationName.isEmpty { Text(navManager.destinationName).font(.caption).foregroundColor(.gray).lineLimit(1) }
+                            }
+                            Spacer()
+                            VStack(spacing: 10) {
+                                Button { navManager.toggleVoice() } label: { Image(systemName: navManager.voiceOn ? "speaker.wave.2.fill" : "speaker.slash.fill").font(.title3).foregroundColor(.blue).frame(width: 44, height: 44).background(Circle().fill(Color.blue.opacity(0.12))) }
+                                .accessibilityLabel(zh ? "语音播报" : "Voice guidance")
+                                VStack(spacing: 0) {
+                                    Text("\(Int(navManager.currentSpeedKmh.rounded()))").font(.system(size: 25, weight: .bold)).foregroundColor(.black).lineLimit(1).minimumScaleFactor(0.7)
+                                    Text("km/h").font(.caption2).foregroundColor(.gray)
+                                }
+                                .frame(width: 64, height: 64)
+                                .background(Circle().fill(Color.white))
+                                .overlay(Circle().stroke(Color.blue, lineWidth: 3))
+                                .accessibilityLabel(zh ? "当前速度 \(Int(navManager.currentSpeedKmh.rounded())) 公里每小时" : "Current speed \(Int(navManager.currentSpeedKmh.rounded())) kilometers per hour")
+                            }
+                        }
+                        Button { navManager.stop(); showNavigation = false } label: { Text(navManager.arrived ? (zh ? "完成" : "Done") : (zh ? "结束导航" : "End navigation")).font(.headline).foregroundColor(.white).frame(maxWidth: .infinity).padding(.vertical, 15).background(RoundedRectangle(cornerRadius: 27).fill(navManager.arrived ? Color.green : Color.red)) }
+                    } else {
+                        ZStack {
+                            Text(zh ? "导航" : "Navigation").font(.title3.bold()).foregroundColor(.black)
+                            HStack {
+                                Spacer()
+                                Button { showNavigation = false } label: { Image(systemName: "xmark").font(.headline).foregroundColor(.black).frame(width: 44, height: 44).background(Circle().fill(Color.white)).shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 3) }
+                            }
+                        }
+                        Text(pinPlace.isEmpty ? message : pinPlace).font(.subheadline).foregroundColor(.gray).lineLimit(2)
+                        HStack(spacing: 12) {
+                            Button { navTransport = 0 } label: { Label(zh ? "驾车" : "Driving", systemImage: "car.fill").font(.headline).foregroundColor(navTransport == 0 ? .white : .blue).frame(maxWidth: .infinity).padding(.vertical, 14).background(RoundedRectangle(cornerRadius: 24).fill(navTransport == 0 ? Color.blue : Color.blue.opacity(0.12))) }
+                            Button { navTransport = 1 } label: { Label(zh ? "步行" : "Walking", systemImage: "figure.walk").font(.headline).foregroundColor(navTransport == 1 ? .white : .blue).frame(maxWidth: .infinity).padding(.vertical, 14).background(RoundedRectangle(cornerRadius: 24).fill(navTransport == 1 ? Color.blue : Color.blue.opacity(0.12))) }
+                        }
+                        if !navManager.errorText.isEmpty { Text(navManager.errorText).font(.subheadline).foregroundColor(.red) }
+                        Button {
+                            if let pin = pin {
+                                showNavPanel = false; navManager.start(destination: pin.coordinate, name: pinPlace.isEmpty ? query : pinPlace, transport: navTransport, zh: zh)
+                                showNavigation = !navManager.navigating && !navManager.errorText.isEmpty
+                            }
+                        } label: { Text(zh ? "开始导航" : "Start navigation").font(.headline).foregroundColor(.white).frame(maxWidth: .infinity).padding(.vertical, 16).background(RoundedRectangle(cornerRadius: 28).fill(Color.blue)) }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(mapLandscape ? 16 : 20)
+                .background(RoundedRectangle(cornerRadius: 34).fill(Color.white.opacity(0.97)))
+                .shadow(color: Color.black.opacity(0.18), radius: 20, x: 0, y: 8)
+                .frame(maxWidth: mapLandscape ? 430 : .infinity, alignment: .leading)
+                .padding(.horizontal, 12).padding(.bottom, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: mapLandscape ? .bottomLeading : .bottom)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
+        .animation(.easeInOut(duration: 0.25), value: showModes)
+        .animation(.easeInOut(duration: 0.25), value: showNavigation)
+        .animation(.easeInOut(duration: 0.25), value: navManager.navigating)
+        .animation(.easeInOut(duration: 0.25), value: showNavPanel)
+        .animation(.easeInOut(duration: 0.25), value: dictation.listening)
+        .onDisappear { dictation.stop(finish: false) }
         .onAppear { locationManager.requestWhenInUseAuthorization(); locateMe() }
+        .sheet(isPresented: $showShare) { ActivityView(items: [navManager.navigating || navManager.arrived ? String(format: zh ? "预计到达时间：%@，目的地：%@" : "Estimated arrival: %@, destination: %@", DateFormatter.localizedString(from: Date().addingTimeInterval(navManager.remainingTime), dateStyle: .none, timeStyle: .short), navManager.destinationName) : (message.isEmpty ? query : message)]) }
     }
 
+    @ViewBuilder func mapModeThumbnail(_ mode: Int) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 18).fill(mode == 3 ? Color(red: 0.23, green: 0.34, blue: 0.19) : Color(red: 0.93, green: 0.91, blue: 0.84))
+            if mode == 0 {
+                Circle().fill(Color(red: 0.62, green: 0.86, blue: 0.55)).frame(width: 58, height: 58).offset(x: 24, y: -22)
+                Path { path in path.move(to: CGPoint(x: 8, y: 74)); path.addLine(to: CGPoint(x: 58, y: 0)) }.stroke(Color(red: 0.42, green: 0.44, blue: 0.46), style: StrokeStyle(lineWidth: 15, lineCap: .round))
+                Path { path in path.move(to: CGPoint(x: 8, y: 74)); path.addLine(to: CGPoint(x: 58, y: 0)) }.stroke(Color.white, style: StrokeStyle(lineWidth: 2, dash: [5, 5]))
+                RoundedRectangle(cornerRadius: 4).fill(Color.white).frame(width: 18, height: 12).offset(x: -22, y: -18)
+                RoundedRectangle(cornerRadius: 4).fill(Color.white).frame(width: 15, height: 11).offset(x: 18, y: 22)
+                Circle().fill(Color.orange).frame(width: 7, height: 7).offset(x: -25, y: 18)
+                Circle().fill(Color.red).frame(width: 7, height: 7).offset(x: 25, y: -2)
+            } else if mode == 1 {
+                Path { path in path.move(to: CGPoint(x: 12, y: 0)); path.addCurve(to: CGPoint(x: 62, y: 74), control1: CGPoint(x: 24, y: 28), control2: CGPoint(x: 42, y: 42)) }.stroke(Color.red, style: StrokeStyle(lineWidth: 16, lineCap: .round))
+                Path { path in path.move(to: CGPoint(x: 4, y: 0)); path.addCurve(to: CGPoint(x: 48, y: 74), control1: CGPoint(x: 14, y: 28), control2: CGPoint(x: 30, y: 42)) }.stroke(Color.yellow, style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                RoundedRectangle(cornerRadius: 4).fill(Color.white).frame(width: 18, height: 12).offset(x: 22, y: -20)
+                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 25)).foregroundColor(.yellow).shadow(color: Color.black.opacity(0.25), radius: 2, x: 0, y: 1)
+            } else if mode == 2 {
+                Path { path in path.move(to: CGPoint(x: 0, y: 52)); path.addLine(to: CGPoint(x: 74, y: 18)) }.stroke(Color.red, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                Path { path in path.move(to: CGPoint(x: 0, y: 59)); path.addLine(to: CGPoint(x: 74, y: 25)) }.stroke(Color.yellow, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                Path { path in path.move(to: CGPoint(x: 0, y: 66)); path.addLine(to: CGPoint(x: 74, y: 32)) }.stroke(Color.blue, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                Path { path in path.move(to: CGPoint(x: 4, y: 74)); path.addCurve(to: CGPoint(x: 70, y: 34), control1: CGPoint(x: 30, y: 48), control2: CGPoint(x: 48, y: 62)) }.stroke(Color.green, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                Path { path in path.move(to: CGPoint(x: 52, y: 0)); path.addLine(to: CGPoint(x: 66, y: 74)) }.stroke(Color.orange, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+            } else {
+                Path { path in path.move(to: CGPoint(x: 14, y: 0)); path.addLine(to: CGPoint(x: 58, y: 74)) }.stroke(Color(red: 0.48, green: 0.49, blue: 0.47), style: StrokeStyle(lineWidth: 19, lineCap: .round))
+                Path { path in path.move(to: CGPoint(x: 14, y: 0)); path.addLine(to: CGPoint(x: 58, y: 74)) }.stroke(Color.white, style: StrokeStyle(lineWidth: 2, dash: [6, 6]))
+                Circle().fill(Color(red: 0.12, green: 0.30, blue: 0.13)).frame(width: 30, height: 30).offset(x: -24, y: -20)
+                Circle().fill(Color(red: 0.16, green: 0.38, blue: 0.16)).frame(width: 36, height: 36).offset(x: 25, y: 24)
+                RoundedRectangle(cornerRadius: 3).fill(Color(red: 0.78, green: 0.72, blue: 0.62)).frame(width: 24, height: 15).rotationEffect(.degrees(28)).offset(x: 20, y: -22)
+                RoundedRectangle(cornerRadius: 3).fill(Color(red: 0.85, green: 0.82, blue: 0.74)).frame(width: 20, height: 13).rotationEffect(.degrees(28)).offset(x: -20, y: 24)
+            }
+        }
+        .frame(width: 72, height: 72)
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+    }
+
+    func startDictation(target: Int) {
+        dictationTarget = target
+        if target == 0 { searchFocused = false; sheetLevel = 2 } else { addFocused = false }
+        dictation.start(zh: zh, onText: { text in
+            if target == 0 { query = text } else { addQuery = text }
+        }, onFinish: {
+            if target == 0 { searchFocused = false; sheetLevel = 1; search() }
+        })
+    }
+    func savedPlaceName(_ value: String) -> String { value.split(separator: "|").last.map(String.init) ?? value }
+    func tapSavedPlace(isHome: Bool) {
+        let value = isHome ? homePlace : workPlace
+        let parts = value.split(separator: "|")
+        if parts.count >= 2, let lat = Double(parts[0]), let lon = Double(parts[1]) {
+            let c = CLLocationCoordinate2D(latitude: lat, longitude: lon)
+            sheetLevel = 1; markPin(c); moveID += 1; region = MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03)); return
+        }
+        saveSavedPlace(isHome: isHome)
+    }
+    func saveSavedPlace(isHome: Bool) {
+        guard let pin = pin else { message = zh ? "先标记地点，再点家或工作保存" : "Mark a place first, then tap Home or Work to save it"; sheetLevel = 1; return }
+        let name = pinPlace.isEmpty ? query : pinPlace
+        let saved = "\(pin.coordinate.latitude)|\(pin.coordinate.longitude)|\(name)"
+        if isHome { homePlace = saved; UserDefaults.standard.set(saved, forKey: "mapHomePlace") } else { workPlace = saved; UserDefaults.standard.set(saved, forKey: "mapWorkPlace") }
+        message = zh ? (isHome ? "家地址已保存" : "工作地址已保存") : "Saved"
+        sheetLevel = 1
+    }
+    func markMyLocation() {
+        guard let loc = locationManager.location else { message = zh ? "还没拿到你的位置" : "Location not available yet"; sheetLevel = 1; return }
+        sheetLevel = 1; markPin(loc.coordinate); locateMe()
+    }
+    func shareMyLocation() {
+        guard let loc = locationManager.location else { message = zh ? "还没拿到你的位置" : "Location not available yet"; sheetLevel = 1; return }
+        message = String(format: "%.6f, %.6f", loc.coordinate.latitude, loc.coordinate.longitude); showShare = true
+    }
+    func placeDistanceText(_ value: String) -> String {
+        let parts = value.split(separator: "|")
+        guard parts.count >= 2, let lat = Double(parts[0]), let lon = Double(parts[1]), let loc = locationManager.location else { return zh ? "已保存" : "Saved" }
+        let km = loc.distance(from: CLLocation(latitude: lat, longitude: lon)) / 1000
+        if km < 1 { return zh ? "就在附近" : "Nearby" }
+        return String(format: zh ? "%.0f 公里" : "%.0f km", km)
+    }
+    func confirmPlaceDetail(_ item: MapSearchResult) {
+        let name = detailLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? item.name : detailLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let saved = "\(item.latitude)|\(item.longitude)|\(name)"
+        if detailType == 1 {
+            homePlace = saved; UserDefaults.standard.set(saved, forKey: "mapHomePlace"); message = zh ? "家地址已保存" : "Home saved"
+        } else if detailType == 2 {
+            workPlace = saved; UserDefaults.standard.set(saved, forKey: "mapWorkPlace"); message = zh ? "工作地址已保存" : "Work saved"
+        } else if detailType == 3 {
+            schoolPlace = saved; UserDefaults.standard.set(saved, forKey: "mapSchoolPlace"); message = zh ? "学校地址已保存" : "School saved"
+        } else {
+            if !pinnedPlaces.contains(saved) { pinnedPlaces.append(saved); UserDefaults.standard.set(pinnedPlaces, forKey: "mapPinnedPlaces") }
+            message = zh ? "已添加置顶" : "Pinned"
+        }
+        if !favorites.contains(name) { favorites.insert(name, at: 0); UserDefaults.standard.set(favorites, forKey: "mapFavorites") }
+        selectedAddResult = nil; showAddPlace = false; addFocused = false; sheetLevel = 1
+    }
+    func isPinned(_ item: MapSearchResult) -> Bool { pinnedPlaces.contains { savedPlaceName($0) == item.name } }
+    func addPinnedPlace(_ item: MapSearchResult) {
+        let saved = "\(item.latitude)|\(item.longitude)|\(item.name)"
+        if !pinnedPlaces.contains(saved) { pinnedPlaces.append(saved); UserDefaults.standard.set(pinnedPlaces, forKey: "mapPinnedPlaces") }
+        if !favorites.contains(item.name) { favorites.insert(item.name, at: 0); UserDefaults.standard.set(favorites, forKey: "mapFavorites") }
+    }
+    func tapPinnedPlace(_ value: String) {
+        let parts = value.split(separator: "|")
+        guard parts.count >= 2, let lat = Double(parts[0]), let lon = Double(parts[1]) else { return }
+        let c = CLLocationCoordinate2D(latitude: lat, longitude: lon)
+        sheetLevel = 1; markPin(c); moveID += 1; region = MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03))
+    }
+
+    func encodePlace(_ item: MapSearchResult) -> String { "\(item.latitude)|\(item.longitude)|\(item.name)" }
+    func decodePlace(_ value: String) -> MapSearchResult? {
+        let parts = value.split(separator: "|", maxSplits: 2)
+        guard parts.count >= 3, let lat = Double(parts[0]), let lon = Double(parts[1]) else { return nil }
+        return MapSearchResult(name: String(parts[2]), subtitle: "", latitude: lat, longitude: lon)
+    }
+    func showToast(_ text: String) {
+        toastText = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { if toastText == text { toastText = "" } }
+    }
+    func openPlace(_ item: MapSearchResult) {
+        selectedPlace = item
+        searchFocused = false; sheetLevel = 1
+        pin = MapPin(coordinate: CLLocationCoordinate2D(latitude: item.latitude, longitude: item.longitude))
+        pinPlace = item.name
+        message = item.name + "\n" + String(format: "%.6f, %.6f", item.latitude, item.longitude)
+        moveID += 1
+        region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: item.latitude, longitude: item.longitude), span: MKCoordinateSpan(latitudeDelta: 0.08, longitudeDelta: 0.08))
+        lastViewed = encodePlace(item); UserDefaults.standard.set(lastViewed, forKey: "mapLastViewed")
+        let notes = UserDefaults.standard.dictionary(forKey: "mapPlaceNotes") as? [String: String] ?? [:]
+        placeNote = notes[encodePlace(item)] ?? ""
+        placeDriveText = zh ? "驾车…" : "Driving…"; placeWalkText = zh ? "步行…" : "Walking…"
+        guard let loc = locationManager.location else { placeDriveText = zh ? "驾车" : "Drive"; placeWalkText = zh ? "步行" : "Walk"; return }
+        for transport in [MKDirectionsTransportType.automobile, MKDirectionsTransportType.walking] {
+            let req = MKDirections.Request()
+            req.source = MKMapItem(placemark: MKPlacemark(coordinate: loc.coordinate))
+            req.destination = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: item.latitude, longitude: item.longitude)))
+            req.transportType = transport
+            MKDirections(request: req).calculate { resp, _ in
+                DispatchQueue.main.async {
+                    guard selectedPlace?.name == item.name else { return }
+                    if let r = resp?.routes.first {
+                        let mins = max(1, Int((r.expectedTravelTime / 60).rounded()))
+                        let text = mins >= 60 ? String(format: zh ? "%d小时 %d分钟" : "%dh %dm", mins / 60, mins % 60) : String(format: zh ? "%d分钟" : "%d min", mins)
+                        if transport == .automobile { placeDriveText = text } else { placeWalkText = text }
+                    } else if transport == .automobile { placeDriveText = zh ? "驾车" : "Drive" } else { placeWalkText = zh ? "步行" : "Walk" }
+                }
+            }
+        }
+    }
+    func savePlaceNote(_ item: MapSearchResult) {
+        var notes = UserDefaults.standard.dictionary(forKey: "mapPlaceNotes") as? [String: String] ?? [:]
+        notes[encodePlace(item)] = placeNote
+        UserDefaults.standard.set(notes, forKey: "mapPlaceNotes")
+    }
+    func addToGuide(_ selection: Int, _ item: MapSearchResult) {
+        let saved = encodePlace(item)
+        if selection == 0 {
+            addPinnedPlace(item); showToast(zh ? "已添加到地点" : "Added to Places")
+        } else if selection == 1 {
+            if !myGuide.contains(saved) { myGuide.insert(saved, at: 0); UserDefaults.standard.set(myGuide, forKey: "mapMyGuide") }
+            showToast(zh ? "已添加到“我的地点”指南" : "Added to My places")
+        } else {
+            if !commonGuide.contains(saved) { commonGuide.insert(saved, at: 0); UserDefaults.standard.set(commonGuide, forKey: "mapCommonGuide") }
+            showToast(zh ? "已添加到“常用”指南" : "Added to Favorites")
+        }
+        if !favorites.contains(item.name) { favorites.insert(item.name, at: 0); UserDefaults.standard.set(favorites, forKey: "mapFavorites") }
+    }
+    func toggleCommonGuide(_ item: MapSearchResult) {
+        let saved = encodePlace(item)
+        if commonGuide.contains(saved) {
+            commonGuide.removeAll { $0 == saved }; UserDefaults.standard.set(commonGuide, forKey: "mapCommonGuide")
+            showToast(zh ? "已从“常用”指南移除" : "Removed from Favorites")
+        } else {
+            commonGuide.insert(saved, at: 0); UserDefaults.standard.set(commonGuide, forKey: "mapCommonGuide")
+            showToast(zh ? "已添加到“常用”指南" : "Added to Favorites")
+        }
+    }
+    func searchLive() {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { searchResults = []; return }
+        let req = MKLocalSearch.Request(); req.naturalLanguageQuery = text; req.region = region
+        MKLocalSearch(request: req).start { resp, _ in
+            DispatchQueue.main.async {
+                guard text == query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+                searchResults = (resp?.mapItems ?? []).prefix(12).map { item in
+                    let c = item.placemark.coordinate
+                    var parts: [String] = []
+                    if let loc = locationManager.location {
+                        let km = loc.distance(from: CLLocation(latitude: c.latitude, longitude: c.longitude)) / 1000
+                        parts.append(km < 1 ? String(format: zh ? "%.0f 米" : "%.0f m", km * 1000) : String(format: zh ? "%.0f 公里" : "%.0f km", km))
+                    }
+                    if let title = item.placemark.title, !title.isEmpty { parts.append(title) }
+                    return MapSearchResult(name: item.name ?? text, subtitle: parts.joined(separator: " · "), latitude: c.latitude, longitude: c.longitude)
+                }
+            }
+        }
+    }
+    func searchAddPlaces() {
+        let text = addQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { addResults = []; return }
+        let req = MKLocalSearch.Request(); req.naturalLanguageQuery = text; req.region = region
+        MKLocalSearch(request: req).start { resp, _ in
+            DispatchQueue.main.async {
+                guard text == addQuery.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+                addResults = (resp?.mapItems ?? []).prefix(20).map { item in
+                    let c = item.placemark.coordinate
+                    var parts: [String] = []
+                    if let loc = locationManager.location {
+                        let km = loc.distance(from: CLLocation(latitude: c.latitude, longitude: c.longitude)) / 1000
+                        parts.append(km < 1 ? String(format: zh ? "%.0f 米" : "%.0f m", km * 1000) : String(format: zh ? "%.0f 公里" : "%.0f km", km))
+                    }
+                    if let title = item.placemark.title, !title.isEmpty { parts.append(title) }
+                    return MapSearchResult(name: item.name ?? text, subtitle: parts.joined(separator: " · "), latitude: c.latitude, longitude: c.longitude)
+                }
+            }
+        }
+    }
+    func makeRoute() { guard let pin = pin, let loc = locationManager.location else { routeText = zh ? "先标记地点" : "Mark a place first"; return }; let req = MKDirections.Request(); req.source = MKMapItem(placemark: MKPlacemark(coordinate: loc.coordinate)); req.destination = MKMapItem(placemark: MKPlacemark(coordinate: pin.coordinate)); req.transportType = .automobile; MKDirections(request: req).calculate { resp, _ in DispatchQueue.main.async { if let r = resp?.routes.first { route = r; routeText = String(format: zh ? "距离 %.1f 公里 · 开车约 %d 分钟" : "%.1f km · %d min drive", r.distance / 1000, Int(r.expectedTravelTime / 60)) } else { routeText = zh ? "没找到路线" : "No route" } } } }
+    func saveFavorite() { let name = pinPlace.isEmpty ? query : pinPlace; if name.isEmpty { return }; if !favorites.contains(name) { favorites.insert(name, at: 0); UserDefaults.standard.set(favorites, forKey: "mapFavorites") } }
     func markPin(_ c: CLLocationCoordinate2D) {
         pin = MapPin(coordinate: c); pinPlace = zh ? "正在查找位置…" : "Finding place…"
         message = String(format: "%.6f, %.6f", c.latitude, c.longitude)
@@ -170,9 +1630,7 @@ struct MapPageView: View {
         let parts = text.replacingOccurrences(of: "，", with: ",").split(separator: ",")
         if parts.count == 2, let lat = Double(parts[0].trimmingCharacters(in: .whitespaces)), let lon = Double(parts[1].trimmingCharacters(in: .whitespaces)), abs(lat) <= 90, abs(lon) <= 180 {
             let c = CLLocationCoordinate2D(latitude: lat, longitude: lon)
-            pin = MapPin(coordinate: c)
-            moveID += 1; region = MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03))
-            markPin(c)
+            openPlace(MapSearchResult(name: text, subtitle: String(format: "%.6f, %.6f", c.latitude, c.longitude), latitude: c.latitude, longitude: c.longitude))
             return
         }
         let request = MKLocalSearch.Request()
@@ -182,9 +1640,13 @@ struct MapPageView: View {
             DispatchQueue.main.async {
                 if let item = response?.mapItems.first {
                     let c = item.placemark.coordinate
-                    pin = MapPin(coordinate: c)
-                    moveID += 1; region = MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03))
-                    pinPlace = item.name ?? text; message = pinPlace + "\n" + String(format: "%.6f, %.6f", c.latitude, c.longitude)
+                    var parts: [String] = []
+                    if let loc = locationManager.location {
+                        let km = loc.distance(from: CLLocation(latitude: c.latitude, longitude: c.longitude)) / 1000
+                        parts.append(km < 1 ? String(format: zh ? "%.0f 米" : "%.0f m", km * 1000) : String(format: zh ? "%.0f 公里" : "%.0f km", km))
+                    }
+                    if let title = item.placemark.title, !title.isEmpty { parts.append(title) }
+                    openPlace(MapSearchResult(name: item.name ?? text, subtitle: parts.joined(separator: " · "), latitude: c.latitude, longitude: c.longitude))
                 } else {
                     message = zh ? "没找到" : "Not found"
                 }
@@ -198,7 +1660,7 @@ struct MapPageView: View {
 @main
 struct SpeedTestApp: App {
     init() {
-        if UserDefaults.standard.object(forKey: "feature.lockScreen") == nil { UserDefaults.standard.set(true, forKey: "feature.lockScreen") }; UserDefaults.standard.set(UserDefaults.standard.bool(forKey: "feature.lockScreen"), forKey: "feature.dynamicIsland"); DispatchQueue.main.asyncAfter(deadline: .now() + 1) { CM7.shared.start(); CM7.shared.pushIsland() }
+        if UserDefaults.standard.object(forKey: "feature.lockScreen") == nil { UserDefaults.standard.set(true, forKey: "feature.lockScreen") }; UserDefaults.standard.set(UserDefaults.standard.bool(forKey: "feature.lockScreen"), forKey: "feature.dynamicIsland"); DispatchQueue.main.asyncAfter(deadline: .now() + 1) { CM7.shared.start(); CM7.shared.pushIsland(); _ = MapTrackRecorder.shared }
         NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             if #available(iOS 16.2, *) { let sem = DispatchSemaphore(value: 0); Task { for a in Activity<CompassAttributes>.activities { await a.end(nil, dismissalPolicy: .immediate) }; sem.signal() }; _ = sem.wait(timeout: .now() + 2) }
         }
@@ -560,7 +2022,7 @@ final class LanguageManager: ObservableObject {
     ]
 }
 
-
+// MARK: - 测速单位（Mbps / MB/s）
 
 enum SpeedUnit: String, CaseIterable, Identifiable {
     case mbps
@@ -575,7 +2037,7 @@ enum SpeedUnit: String, CaseIterable, Identifiable {
         }
     }
 
-
+    // 内部数据统一存 Mbps，显示时换算（1 MB/s = 8 Mbps）
     func convert(_ mbps: Double) -> Double {
         switch self {
         case .mbps: return mbps
@@ -584,7 +2046,7 @@ enum SpeedUnit: String, CaseIterable, Identifiable {
     }
 }
 
-
+// MARK: - 测速节点（全球多节点 / 国内华为云镜像）
 
 enum SpeedNode: String, CaseIterable, Identifiable {
     case chinaAuto
@@ -5280,25 +6742,25 @@ struct IQ7: View {
             let digits = number.filter { $0.isNumber }
             let body = number.hasPrefix("00") ? String(digits.dropFirst(2)) : digits
             let codes: [(String, String, String)] = [
-                ("852", "中国香港", "Hong Kong"), ("853", "中国澳门", "Macau"),
-                ("886", "中国台湾", "Taiwan"), ("86", "中国", "China"),
-                ("1", "美国 / 加拿大", "USA / Canada"), ("44", "英国", "United Kingdom"),
-                ("81", "日本", "Japan"), ("82", "韩国", "South Korea"),
-                ("65", "新加坡", "Singapore"), ("60", "马来西亚", "Malaysia"),
-                ("66", "泰国", "Thailand"), ("84", "越南", "Vietnam"),
-                ("63", "菲律宾", "Philippines"), ("62", "印度尼西亚", "Indonesia"),
-                ("91", "印度", "India"), ("61", "澳大利亚", "Australia"),
-                ("64", "新西兰", "New Zealand"), ("49", "德国", "Germany"),
-                ("33", "法国", "France"), ("39", "意大利", "Italy"),
-                ("34", "西班牙", "Spain"), ("31", "荷兰", "Netherlands"),
-                ("41", "瑞士", "Switzerland"), ("46", "瑞典", "Sweden"),
-                ("7", "俄罗斯", "Russia"), ("971", "阿联酋", "UAE"),
-                ("966", "沙特阿拉伯", "Saudi Arabia"), ("90", "土耳其", "Turkey"),
-                ("55", "巴西", "Brazil"), ("52", "墨西哥", "Mexico"),
+                (NCVault.s(16210), NCVault.s(16211), NCVault.s(16212)), (NCVault.s(16213), NCVault.s(16214), NCVault.s(16215)),
+                (NCVault.s(16216), NCVault.s(16217), NCVault.s(16218)), (NCVault.s(16219), NCVault.s(16220), NCVault.s(16221)),
+                (NCVault.s(16222), NCVault.s(16223), NCVault.s(16224)), (NCVault.s(16225), NCVault.s(16226), NCVault.s(16227)),
+                (NCVault.s(16228), NCVault.s(16229), NCVault.s(16230)), (NCVault.s(16231), NCVault.s(16232), NCVault.s(16233)),
+                (NCVault.s(16234), NCVault.s(16235), NCVault.s(16236)), (NCVault.s(16237), NCVault.s(16238), NCVault.s(16239)),
+                (NCVault.s(16240), NCVault.s(16241), NCVault.s(16242)), (NCVault.s(16243), NCVault.s(16244), NCVault.s(16245)),
+                (NCVault.s(16246), NCVault.s(16247), NCVault.s(16248)), (NCVault.s(16249), NCVault.s(16250), NCVault.s(16251)),
+                (NCVault.s(16252), NCVault.s(16253), NCVault.s(16254)), (NCVault.s(16255), NCVault.s(16256), NCVault.s(16257)),
+                (NCVault.s(16258), NCVault.s(16259), NCVault.s(16260)), (NCVault.s(16261), NCVault.s(16262), NCVault.s(16263)),
+                (NCVault.s(16264), NCVault.s(16265), NCVault.s(16266)), (NCVault.s(16267), NCVault.s(16268), NCVault.s(16269)),
+                (NCVault.s(16270), NCVault.s(16271), NCVault.s(16272)), (NCVault.s(16273), NCVault.s(16274), NCVault.s(16275)),
+                (NCVault.s(16276), NCVault.s(16277), NCVault.s(16278)), (NCVault.s(16279), NCVault.s(16280), NCVault.s(16281)),
+                (NCVault.s(16282), NCVault.s(16283), NCVault.s(16284)), (NCVault.s(16285), NCVault.s(16286), NCVault.s(16287)),
+                (NCVault.s(16288), NCVault.s(16289), NCVault.s(16290)), (NCVault.s(16291), NCVault.s(16292), NCVault.s(16293)),
+                (NCVault.s(16294), NCVault.s(16295), NCVault.s(16296)), (NCVault.s(16297), NCVault.s(16298), NCVault.s(16299)),
             ]
 
-            if body.hasPrefix("1"), body.count == 11,
-               let usURL = URL(string: NCVault.f(16210, ["\(String(body.dropFirst()))"])),
+            if body.hasPrefix(NCVault.s(16222)), body.count == 11,
+               let usURL = URL(string: NCVault.f(16300, ["\(String(body.dropFirst()))"])),
                let (usData, _) = try? await URLSession.shared.data(from: usURL),
                let usObj = try? JSONSerialization.jsonObject(with: usData) as? [String: Any],
                let loc = usObj["location"] as? [String: Any] {
@@ -5328,7 +6790,7 @@ struct IQ7: View {
         }
         guard let domesticNumber, domesticNumber.count >= 7,
               domesticNumber.allSatisfy({ $0.isNumber }),
-              let url = URL(string: NCVault.f(16211, ["\(domesticNumber)"])) else {
+              let url = URL(string: NCVault.f(16301, ["\(domesticNumber)"])) else {
             phoneFailed = true
             phoneResult = []
             return
@@ -5383,7 +6845,7 @@ struct IQ7: View {
             phoneDataCache = data
             return
         }
-        guard let url = URL(string: NCVault.s(16212)),
+        guard let url = URL(string: NCVault.s(16302)),
               let (data, _) = try? await URLSession.shared.data(from: url),
               data.count > 100000 else { return }
         phoneDataCache = data
@@ -5444,7 +6906,7 @@ enum IPR7 {
             cache = data
             return
         }
-        guard let url = URL(string: NCVault.s(16213)),
+        guard let url = URL(string: NCVault.s(16303)),
               let (data, _) = try? await URLSession.shared.data(from: url),
               data.count > 1000000 else { return }
         cache = data
@@ -5550,7 +7012,7 @@ extension View {
 enum GN7 {
     static var cities: [(lat: Double, lon: Double, zh: String, en: String, cc: String)] = []
     static var loading = false
-    static let ec7 = NCVault.s(16214)
+    static let ec7 = NCVault.s(16304)
     static func le7() {
         if !cities.isEmpty { return }
         var arr: [(Double, Double, String, String, String)] = []
@@ -5568,7 +7030,7 @@ enum GN7 {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let file = docs.appendingPathComponent("cities5000.txt")
         if let data = try? Data(contentsOf: file), data.count > 1000000 { parse(data); loading = false; return }
-        guard let url = URL(string: NCVault.s(16215)) else { loading = false; return }
+        guard let url = URL(string: NCVault.s(16305)) else { loading = false; return }
         URLSession.shared.dataTask(with: url) { data, _, _ in
             guard let data = data, let txt = unzip(data) else { loading = false; return }
             try? txt.write(to: file)
@@ -5672,9 +7134,9 @@ final class CM7: NSObject, ObservableObject, CLLocationManagerDelegate { static 
     private let manager = CLLocationManager()
     override init() { super.init(); manager.delegate = self; manager.headingFilter = 0.1; manager.desiredAccuracy = kCLLocationAccuracyBest; manager.distanceFilter = kCLDistanceFilterNone }
     func start() { GN7.load(); if islandTimer == nil { islandTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in if !(UserDefaults.standard.string(forKey: "quake.island") ?? "").isEmpty { let c = UserDefaults.standard.integer(forKey: "quake.countdown"); if c == 0 { AudioServicesPlayAlertSound(kSystemSoundID_Vibrate) }; if c > 0 { try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: []); try? AVAudioSession.sharedInstance().setActive(true); UserDefaults.standard.set(c - 1, forKey: "quake.countdown"); AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); if c - 1 == 0 { QuakeSound.shared.play(); self?.pushIsland(force: true) } } }; self?.pushIsland() } }; if UserDefaults.standard.bool(forKey: "feature.dynamicIsland") { manager.requestAlwaysAuthorization(); manager.allowsBackgroundLocationUpdates = true; manager.pausesLocationUpdatesAutomatically = false } else { manager.requestWhenInUseAuthorization() }; manager.startUpdatingLocation(); manager.startUpdatingHeading(); if CMAltimeter.isRelativeAltitudeAvailable() { altimeter.startRelativeAltitudeUpdates(to: .main) { [weak self] d, _ in if let d = d { self?.pressure = d.pressure.doubleValue * 10 } } }; if motion.isDeviceMotionAvailable { motion.deviceMotionUpdateInterval = 0.05; motion.startDeviceMotionUpdates(to: .main) { [weak self] d, _ in guard let self = self, let d = d else { return }; let g = d.gravity; self.tiltX = g.x; self.tiltY = g.y; self.tiltAngle = atan2(sqrt(g.x*g.x+g.y*g.y), -g.z) * 180 / .pi } } }
-    func fw7(_ c: CLLocationCoordinate2D) { let inChina = c.latitude > 18 && c.latitude < 54 && c.longitude > 73 && c.longitude < 135; if inChina && place != "—" { lastWeatherFetch = Date(); fw9(); fw8(c); return }; if !weatherText.isEmpty && Date().timeIntervalSince(lastWeatherFetch) < 600 { return }; if Date().timeIntervalSince(lastWeatherFetch) < 30 { return }; lastWeatherFetch = Date(); guard let url = URL(string: NCVault.f(16216, ["\(c.latitude)", "\(c.longitude)"])) else { return }; URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cur = obj["current"] as? [String: Any], let temp = cur["temperature_2m"] as? Double, let code = cur["weather_code"] as? Int else { return }; let hum = cur["relative_humidity_2m"] as? Double ?? 0; let rain = cur["precipitation"] as? Double ?? 0; let wd = cur["wind_direction_10m"] as? Double ?? 0; let ws = cur["wind_speed_10m"] as? Double ?? 0; let wg = cur["wind_gusts_10m"] as? Double ?? 0; DispatchQueue.main.async { self?.windSpeed = ws; self?.windDir = wd; self?.windGust = wg }; let dirs = ["北","东北","东","东南","南","西南","西","西北"]; let wdir = dirs[Int((wd + 22.5) / 45) % 8] + "风"; DispatchQueue.main.async { let name = code == 0 ? "晴" : code <= 2 ? "多云" : code == 3 ? "阴" : code >= 71 && code <= 86 ? "雪" : code >= 51 ? "雨" : "多云"; self?.humidity = hum; self?.weatherDetail = "湿度 \(Int(hum))%\n\(wdir)\n降水量 \(String(format: "%.1f", rain > 9000 ? 0 : rain))mm"; self?.weatherText = "\(name) \(Int(temp.rounded()))°"; self?.weatherIcon = name == "晴" ? "sun.max.fill" : name == "雨" ? "cloud.rain.fill" : name == "雪" ? "cloud.snow.fill" : name == "阴" ? "cloud.fill" : "cloud.sun.fill" } }.resume() }
-    func fw8(_ c: CLLocationCoordinate2D) { if Date().timeIntervalSince(lastWindFetch) < (windSpeed == 0 && windDir == 0 ? 30 : 600) { return }; lastWindFetch = Date(); if aqi < 0 { let cached = UserDefaults.standard.double(forKey: "cachedAQI"); if cached > 0 { aqi = cached } }; if weatherText.isEmpty, let wt = UserDefaults.standard.string(forKey: "cachedWeatherText"), let wd = UserDefaults.standard.string(forKey: "cachedWeatherDetail") { weatherText = wt; weatherDetail = wd; weatherIcon = UserDefaults.standard.string(forKey: "cachedWeatherIcon") ?? "cloud.sun.fill" }; guard let url = URL(string: NCVault.f(16217, ["\(c.latitude)", "\(c.longitude)"])) else { return }; URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cur = obj["current"] as? [String: Any] else { return }; DispatchQueue.main.async { self?.windDir = (cur["wind_direction_10m"] as? NSNumber)?.doubleValue ?? 0; self?.windSpeed = (cur["wind_speed_10m"] as? NSNumber)?.doubleValue ?? 0; self?.windGust = (cur["wind_gusts_10m"] as? NSNumber)?.doubleValue ?? 0; self?.feelsLike = (cur["apparent_temperature"] as? NSNumber)?.doubleValue ?? -999; if let hourly = obj["hourly"] as? [String: Any], let uvs = (hourly["uv_index"] as? [NSNumber])?.map { $0.doubleValue } { let h = Calendar.current.component(.hour, from: Date()); if h < uvs.count { self?.uvIndex = uvs[h] }; let china = c.latitude >= 18 && c.latitude <= 54 && c.longitude >= 73 && c.longitude <= 135; if !china, let viss = (hourly["visibility"] as? [NSNumber])?.map({ $0.doubleValue }), h < viss.count { self?.visibilityKm = viss[h] / 1000 } } } }.resume(); let inChina = c.latitude >= 18 && c.latitude <= 54 && c.longitude >= 73 && c.longitude <= 135; if !inChina, let aqurl = URL(string: NCVault.f(16218, ["\(c.latitude)", "\(c.longitude)"])) { URLSession.shared.dataTask(with: aqurl) { [weak self] data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cur = obj["current"] as? [String: Any], let aq = cur["us_aqi"] as? Double else { return }; DispatchQueue.main.async { self?.aqi = aq; UserDefaults.standard.set(aq, forKey: "cachedAQI") } }.resume() }; if inChina, let vurl = URL(string: NCVault.f(16219, ["\(c.longitude - 0.6)", "\(c.latitude - 0.6)", "\(c.longitude + 0.6)", "\(c.latitude + 0.6)"])) { URLSession.shared.dataTask(with: vurl) { [weak self] data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let features = obj["features"] as? [[String: Any]] else { return }; var best: (dist: Double, value: Double)? = nil; var latest = ""; for f in features { guard let props = f["properties"] as? [String: Any], let value = (props["value"] as? NSNumber)?.doubleValue, let report = props["reportTime"] as? String, let geo = f["geometry"] as? [String: Any], let coords = geo["coordinates"] as? [NSNumber], coords.count >= 2 else { continue }; if latest.isEmpty { latest = report }; if report != latest { continue }; let dLat = coords[1].doubleValue - c.latitude, dLon = coords[0].doubleValue - c.longitude, dist = dLat * dLat + dLon * dLon; if best == nil || dist < best!.dist { best = (dist, value) } }; if let best = best { DispatchQueue.main.async { self?.visibilityKm = best.value / 1000 } } }.resume() }; if inChina, let aurl = URL(string: NCVault.s(16220)) { URLSession.shared.dataTask(with: aurl) { [weak self] data, _, _ in guard let data = data, let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }; var best: Double = -1; var bd = 1e9; for it in arr { if let la = Double(it["Latitude"] as? String ?? ""), let lo = Double(it["Longitude"] as? String ?? ""), let aq = Double(it["AQI"] as? String ?? "") { let d = (la-c.latitude)*(la-c.latitude)+(lo-c.longitude)*(lo-c.longitude); if d < bd { bd = d; best = aq } } }; DispatchQueue.main.async { if best >= 0 { self?.aqi = best; UserDefaults.standard.set(best, forKey: "cachedAQI") } } }.resume() } }
-    func fw9() { let placeText = place; if let cached = UserDefaults.standard.string(forKey: "nmcStation"), UserDefaults.standard.string(forKey: "nmcPlace") == placeText, let wURL = URL(string: NCVault.f(16221, ["\(cached)"])) { URLSession.shared.dataTask(with: wURL) { [weak self] d3, _, _ in guard let d3 = d3, let o = try? JSONSerialization.jsonObject(with: d3) as? [String: Any], let data = o["data"] as? [String: Any], let real = data["real"] as? [String: Any], let rw = real["weather"] as? [String: Any], let temp = rw["temperature"] as? Double, let predict = data["predict"] as? [String: Any], let detail = predict["detail"] as? [[String: Any]], let first = detail.first, let day = first["day"] as? [String: Any], let w = day["weather"] as? [String: Any], let info = w["info"] as? String, let hum = rw["humidity"] as? Double, let rain = rw["rain"] as? Double, let wind = real["wind"] as? [String: Any], let direct = wind["direct"] as? String, let power = wind["power"] as? String else { return }; DispatchQueue.main.async { let visRaw = (rw["visibility"] as? NSNumber)?.doubleValue ?? (rw["vis"] as? NSNumber)?.doubleValue ?? (real["visibility"] as? NSNumber)?.doubleValue ?? -1; if visRaw >= 0 && visRaw < 9000 { self?.visibilityKm = visRaw > 100 ? visRaw / 1000 : visRaw }; self?.humidity = hum; self?.weatherDetail = "湿度 \(Int(hum))%\n\(direct.contains("9999") ? "无风向" : direct) \(power)\n降水量 \(String(format: "%.1f", rain > 9000 ? 0 : rain))mm"; self?.weatherText = "\(info.contains("9999") ? "多云" : info) \(Int(temp.rounded()))°"; UserDefaults.standard.set(self?.weatherText, forKey: "cachedWeatherText"); UserDefaults.standard.set(self?.weatherDetail, forKey: "cachedWeatherDetail"); self?.weatherIcon = info.contains("雨") ? "cloud.rain.fill" : info.contains("雪") ? "cloud.snow.fill" : info.contains("晴") ? "sun.max.fill" : info.contains("阴") ? "cloud.fill" : "cloud.sun.fill" } }.resume(); return }; guard let pURL = URL(string: NCVault.s(16222)) else { return }; URLSession.shared.dataTask(with: pURL) { [weak self] d, _, _ in guard let d = d, let provs = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]], let prov = provs.first(where: { placeText.contains(($0["name"] as? String ?? "").replacingOccurrences(of: "省", with: "")) }), let pCode = prov["code"] as? String, let cURL = URL(string: NCVault.f(16223, ["\(pCode)"])) else { return }; URLSession.shared.dataTask(with: cURL) { [weak self] d2, _, _ in guard let d2 = d2, let cities = try? JSONSerialization.jsonObject(with: d2) as? [[String: Any]], let city = cities.first(where: { placeText.contains($0["city"] as? String ?? "___") }), let code = city["code"] as? String, let wURL = URL(string: NCVault.f(16221, ["\(code)"])) else { return }; UserDefaults.standard.set(code, forKey: "nmcStation"); UserDefaults.standard.set(placeText, forKey: "nmcPlace"); URLSession.shared.dataTask(with: wURL) { [weak self] d3, _, _ in guard let d3 = d3, let o = try? JSONSerialization.jsonObject(with: d3) as? [String: Any], let data = o["data"] as? [String: Any], let real = data["real"] as? [String: Any], let rw = real["weather"] as? [String: Any], let temp = rw["temperature"] as? Double, let predict = data["predict"] as? [String: Any], let detail = predict["detail"] as? [[String: Any]], let first = detail.first, let day = first["day"] as? [String: Any], let w = day["weather"] as? [String: Any], let info = w["info"] as? String, let hum = rw["humidity"] as? Double, let rain = rw["rain"] as? Double, let wind = real["wind"] as? [String: Any], let direct = wind["direct"] as? String, let power = wind["power"] as? String else { return }; DispatchQueue.main.async { let visRaw = (rw["visibility"] as? NSNumber)?.doubleValue ?? (rw["vis"] as? NSNumber)?.doubleValue ?? (real["visibility"] as? NSNumber)?.doubleValue ?? -1; if visRaw >= 0 && visRaw < 9000 { self?.visibilityKm = visRaw > 100 ? visRaw / 1000 : visRaw }; self?.humidity = hum; self?.weatherDetail = "湿度 \(Int(hum))%\n\(direct.contains("9999") ? "无风向" : direct) \(power)\n降水量 \(String(format: "%.1f", rain > 9000 ? 0 : rain))mm"; self?.weatherText = "\(info.contains("9999") ? "多云" : info) \(Int(temp.rounded()))°"; UserDefaults.standard.set(self?.weatherText, forKey: "cachedWeatherText"); UserDefaults.standard.set(self?.weatherDetail, forKey: "cachedWeatherDetail"); self?.weatherIcon = info.contains("雨") ? "cloud.rain.fill" : info.contains("雪") ? "cloud.snow.fill" : info.contains("晴") ? "sun.max.fill" : info.contains("阴") ? "cloud.fill" : "cloud.sun.fill" } }.resume() }.resume() }.resume() }
+    func fw7(_ c: CLLocationCoordinate2D) { let inChina = c.latitude > 18 && c.latitude < 54 && c.longitude > 73 && c.longitude < 135; if inChina && place != "—" { lastWeatherFetch = Date(); fw9(); fw8(c); return }; if !weatherText.isEmpty && Date().timeIntervalSince(lastWeatherFetch) < 600 { return }; if Date().timeIntervalSince(lastWeatherFetch) < 30 { return }; lastWeatherFetch = Date(); guard let url = URL(string: NCVault.f(16306, ["\(c.latitude)", "\(c.longitude)"])) else { return }; URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cur = obj["current"] as? [String: Any], let temp = cur["temperature_2m"] as? Double, let code = cur["weather_code"] as? Int else { return }; let hum = cur["relative_humidity_2m"] as? Double ?? 0; let rain = cur["precipitation"] as? Double ?? 0; let wd = cur["wind_direction_10m"] as? Double ?? 0; let ws = cur["wind_speed_10m"] as? Double ?? 0; let wg = cur["wind_gusts_10m"] as? Double ?? 0; DispatchQueue.main.async { self?.windSpeed = ws; self?.windDir = wd; self?.windGust = wg }; let dirs = ["北","东北","东","东南","南","西南","西","西北"]; let wdir = dirs[Int((wd + 22.5) / 45) % 8] + "风"; DispatchQueue.main.async { let name = code == 0 ? "晴" : code <= 2 ? "多云" : code == 3 ? "阴" : code >= 71 && code <= 86 ? "雪" : code >= 51 ? "雨" : "多云"; self?.humidity = hum; self?.weatherDetail = "湿度 \(Int(hum))%\n\(wdir)\n降水量 \(String(format: "%.1f", rain > 9000 ? 0 : rain))mm"; self?.weatherText = "\(name) \(Int(temp.rounded()))°"; self?.weatherIcon = name == "晴" ? "sun.max.fill" : name == "雨" ? "cloud.rain.fill" : name == "雪" ? "cloud.snow.fill" : name == "阴" ? "cloud.fill" : "cloud.sun.fill" } }.resume() }
+    func fw8(_ c: CLLocationCoordinate2D) { if Date().timeIntervalSince(lastWindFetch) < (windSpeed == 0 && windDir == 0 ? 30 : 600) { return }; lastWindFetch = Date(); if aqi < 0 { let cached = UserDefaults.standard.double(forKey: "cachedAQI"); if cached > 0 { aqi = cached } }; if weatherText.isEmpty, let wt = UserDefaults.standard.string(forKey: "cachedWeatherText"), let wd = UserDefaults.standard.string(forKey: "cachedWeatherDetail") { weatherText = wt; weatherDetail = wd; weatherIcon = UserDefaults.standard.string(forKey: "cachedWeatherIcon") ?? "cloud.sun.fill" }; guard let url = URL(string: NCVault.f(16307, ["\(c.latitude)", "\(c.longitude)"])) else { return }; URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cur = obj["current"] as? [String: Any] else { return }; DispatchQueue.main.async { self?.windDir = (cur["wind_direction_10m"] as? NSNumber)?.doubleValue ?? 0; self?.windSpeed = (cur["wind_speed_10m"] as? NSNumber)?.doubleValue ?? 0; self?.windGust = (cur["wind_gusts_10m"] as? NSNumber)?.doubleValue ?? 0; self?.feelsLike = (cur["apparent_temperature"] as? NSNumber)?.doubleValue ?? -999; if let hourly = obj["hourly"] as? [String: Any], let uvs = (hourly["uv_index"] as? [NSNumber])?.map { $0.doubleValue } { let h = Calendar.current.component(.hour, from: Date()); if h < uvs.count { self?.uvIndex = uvs[h] }; let china = c.latitude >= 18 && c.latitude <= 54 && c.longitude >= 73 && c.longitude <= 135; if !china, let viss = (hourly["visibility"] as? [NSNumber])?.map({ $0.doubleValue }), h < viss.count { self?.visibilityKm = viss[h] / 1000 } } } }.resume(); let inChina = c.latitude >= 18 && c.latitude <= 54 && c.longitude >= 73 && c.longitude <= 135; if !inChina, let aqurl = URL(string: NCVault.f(16308, ["\(c.latitude)", "\(c.longitude)"])) { URLSession.shared.dataTask(with: aqurl) { [weak self] data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let cur = obj["current"] as? [String: Any], let aq = cur["us_aqi"] as? Double else { return }; DispatchQueue.main.async { self?.aqi = aq; UserDefaults.standard.set(aq, forKey: "cachedAQI") } }.resume() }; if inChina, let vurl = URL(string: NCVault.f(16309, ["\(c.longitude - 0.6)", "\(c.latitude - 0.6)", "\(c.longitude + 0.6)", "\(c.latitude + 0.6)"])) { URLSession.shared.dataTask(with: vurl) { [weak self] data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let features = obj["features"] as? [[String: Any]] else { return }; var best: (dist: Double, value: Double)? = nil; var latest = ""; for f in features { guard let props = f["properties"] as? [String: Any], let value = (props["value"] as? NSNumber)?.doubleValue, let report = props["reportTime"] as? String, let geo = f["geometry"] as? [String: Any], let coords = geo["coordinates"] as? [NSNumber], coords.count >= 2 else { continue }; if latest.isEmpty { latest = report }; if report != latest { continue }; let dLat = coords[1].doubleValue - c.latitude, dLon = coords[0].doubleValue - c.longitude, dist = dLat * dLat + dLon * dLon; if best == nil || dist < best!.dist { best = (dist, value) } }; if let best = best { DispatchQueue.main.async { self?.visibilityKm = best.value / 1000 } } }.resume() }; if inChina, let aurl = URL(string: NCVault.s(16310)) { URLSession.shared.dataTask(with: aurl) { [weak self] data, _, _ in guard let data = data, let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }; var best: Double = -1; var bd = 1e9; for it in arr { if let la = Double(it["Latitude"] as? String ?? ""), let lo = Double(it["Longitude"] as? String ?? ""), let aq = Double(it["AQI"] as? String ?? "") { let d = (la-c.latitude)*(la-c.latitude)+(lo-c.longitude)*(lo-c.longitude); if d < bd { bd = d; best = aq } } }; DispatchQueue.main.async { if best >= 0 { self?.aqi = best; UserDefaults.standard.set(best, forKey: "cachedAQI") } } }.resume() } }
+    func fw9() { let placeText = place; if let cached = UserDefaults.standard.string(forKey: "nmcStation"), UserDefaults.standard.string(forKey: "nmcPlace") == placeText, let wURL = URL(string: NCVault.f(16311, ["\(cached)"])) { URLSession.shared.dataTask(with: wURL) { [weak self] d3, _, _ in guard let d3 = d3, let o = try? JSONSerialization.jsonObject(with: d3) as? [String: Any], let data = o["data"] as? [String: Any], let real = data["real"] as? [String: Any], let rw = real["weather"] as? [String: Any], let temp = rw["temperature"] as? Double, let predict = data["predict"] as? [String: Any], let detail = predict["detail"] as? [[String: Any]], let first = detail.first, let day = first["day"] as? [String: Any], let w = day["weather"] as? [String: Any], let info = w["info"] as? String, let hum = rw["humidity"] as? Double, let rain = rw["rain"] as? Double, let wind = real["wind"] as? [String: Any], let direct = wind["direct"] as? String, let power = wind["power"] as? String else { return }; DispatchQueue.main.async { let visRaw = (rw["visibility"] as? NSNumber)?.doubleValue ?? (rw["vis"] as? NSNumber)?.doubleValue ?? (real["visibility"] as? NSNumber)?.doubleValue ?? -1; if visRaw >= 0 && visRaw < 9000 { self?.visibilityKm = visRaw > 100 ? visRaw / 1000 : visRaw }; self?.humidity = hum; self?.weatherDetail = "湿度 \(Int(hum))%\n\(direct.contains("9999") ? "无风向" : direct) \(power)\n降水量 \(String(format: "%.1f", rain > 9000 ? 0 : rain))mm"; self?.weatherText = "\(info.contains("9999") ? "多云" : info) \(Int(temp.rounded()))°"; UserDefaults.standard.set(self?.weatherText, forKey: "cachedWeatherText"); UserDefaults.standard.set(self?.weatherDetail, forKey: "cachedWeatherDetail"); self?.weatherIcon = info.contains("雨") ? "cloud.rain.fill" : info.contains("雪") ? "cloud.snow.fill" : info.contains("晴") ? "sun.max.fill" : info.contains("阴") ? "cloud.fill" : "cloud.sun.fill" } }.resume(); return }; guard let pURL = URL(string: NCVault.s(16312)) else { return }; URLSession.shared.dataTask(with: pURL) { [weak self] d, _, _ in guard let d = d, let provs = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]], let prov = provs.first(where: { placeText.contains(($0["name"] as? String ?? "").replacingOccurrences(of: "省", with: "")) }), let pCode = prov["code"] as? String, let cURL = URL(string: NCVault.f(16313, ["\(pCode)"])) else { return }; URLSession.shared.dataTask(with: cURL) { [weak self] d2, _, _ in guard let d2 = d2, let cities = try? JSONSerialization.jsonObject(with: d2) as? [[String: Any]], let city = cities.first(where: { placeText.contains($0["city"] as? String ?? "___") }), let code = city["code"] as? String, let wURL = URL(string: NCVault.f(16311, ["\(code)"])) else { return }; UserDefaults.standard.set(code, forKey: "nmcStation"); UserDefaults.standard.set(placeText, forKey: "nmcPlace"); URLSession.shared.dataTask(with: wURL) { [weak self] d3, _, _ in guard let d3 = d3, let o = try? JSONSerialization.jsonObject(with: d3) as? [String: Any], let data = o["data"] as? [String: Any], let real = data["real"] as? [String: Any], let rw = real["weather"] as? [String: Any], let temp = rw["temperature"] as? Double, let predict = data["predict"] as? [String: Any], let detail = predict["detail"] as? [[String: Any]], let first = detail.first, let day = first["day"] as? [String: Any], let w = day["weather"] as? [String: Any], let info = w["info"] as? String, let hum = rw["humidity"] as? Double, let rain = rw["rain"] as? Double, let wind = real["wind"] as? [String: Any], let direct = wind["direct"] as? String, let power = wind["power"] as? String else { return }; DispatchQueue.main.async { let visRaw = (rw["visibility"] as? NSNumber)?.doubleValue ?? (rw["vis"] as? NSNumber)?.doubleValue ?? (real["visibility"] as? NSNumber)?.doubleValue ?? -1; if visRaw >= 0 && visRaw < 9000 { self?.visibilityKm = visRaw > 100 ? visRaw / 1000 : visRaw }; self?.humidity = hum; self?.weatherDetail = "湿度 \(Int(hum))%\n\(direct.contains("9999") ? "无风向" : direct) \(power)\n降水量 \(String(format: "%.1f", rain > 9000 ? 0 : rain))mm"; self?.weatherText = "\(info.contains("9999") ? "多云" : info) \(Int(temp.rounded()))°"; UserDefaults.standard.set(self?.weatherText, forKey: "cachedWeatherText"); UserDefaults.standard.set(self?.weatherDetail, forKey: "cachedWeatherDetail"); self?.weatherIcon = info.contains("雨") ? "cloud.rain.fill" : info.contains("雪") ? "cloud.snow.fill" : info.contains("晴") ? "sun.max.fill" : info.contains("阴") ? "cloud.fill" : "cloud.sun.fill" } }.resume() }.resume() }.resume() }
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         if let loc = locations.last { altitude = loc.altitude; accuracy = loc.horizontalAccuracy; speedKmh = loc.speed >= 0 ? loc.speed * 3.6 : 0; latitude = loc.coordinate.latitude; longitude = loc.coordinate.longitude
             if !placeOnline && (place == "—" || abs(loc.coordinate.latitude - lastPlaceLat) > 0.05 || abs(loc.coordinate.longitude - lastPlaceLon) > 0.05) {
@@ -5692,7 +7154,7 @@ final class CM7: NSObject, ObservableObject, CLLocationManagerDelegate { static 
         if #available(iOS 16.2, *) {
             let dirs = ["北","北偏东","东北","东偏北","东","东偏南","东南","南偏东","南","南偏西","西南","西偏南","西","西偏北","西北","北偏西"]
             let idx = Int((heading + 45.0 / 4.0) / (45.0 / 2.0)) % 16
-            let state = CompassAttributes.ContentState(heading: heading, direction: dirs[idx], level: "", tilt: UserDefaults.standard.bool(forKey: "compass.tubeLevel") ? tv7 : tiltAngle, altitude: UserDefaults.standard.object(forKey: "feature.islandAltitude") != nil && !UserDefaults.standard.bool(forKey: "feature.islandAltitude") ? -99999 : altitude, pressure: UserDefaults.standard.object(forKey: "feature.islandPressure") != nil && !UserDefaults.standard.bool(forKey: "feature.islandPressure") ? -1 : pressure, place: (UserDefaults.standard.object(forKey: "feature.lockPlace") == nil || UserDefaults.standard.bool(forKey: "feature.lockPlace")) ? (place == "—" ? "" : place) : "", latitude: UserDefaults.standard.bool(forKey: "feature.lockCoords") ? latitude : 0, longitude: UserDefaults.standard.bool(forKey: "feature.lockCoords") ? longitude : 0, tiltX: tiltX, tiltY: tiltY, speed: UserDefaults.standard.integer(forKey: "feature.smallMode") == 0 ? -speedKmh - 1 : speedKmh, bigSpeed: UserDefaults.standard.object(forKey: "feature.islandSpeed") == nil || UserDefaults.standard.bool(forKey: "feature.islandSpeed") ? speedKmh : -1, smallMode: UserDefaults.standard.object(forKey: "feature.smallMode") == nil ? 0 : UserDefaults.standard.integer(forKey: "feature.smallMode"), weather: weatherText, weatherIcon: weatherIcon, aqi: aqi, humidity: humidity, windDir: windDir, windText: weatherDetail.split(separator: "\n").count > 1 ? String(weatherDetail.split(separator: "\n")[1]) : "", feelsLike: feelsLike, quake: UserDefaults.standard.string(forKey: "quake.island") ?? "", quakeCountdown: max(0, Int((UserDefaults.standard.double(forKey: "quake.end") - Date().timeIntervalSince1970).rounded())), quakeEnd: UserDefaults.standard.double(forKey: "quake.end"), islandLevel: UserDefaults.standard.bool(forKey: "feature.islandLevel"), lockCompass: UserDefaults.standard.object(forKey: "feature.lockCompass") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockCompass"), lockLevel: false, lockSpeed: UserDefaults.standard.object(forKey: "feature.lockSpeed") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockSpeed"), lockAltitude: UserDefaults.standard.object(forKey: "feature.lockAltitude") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockAltitude"), lockPressure: UserDefaults.standard.object(forKey: "feature.lockPressure") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockPressure"), lockCoords: UserDefaults.standard.object(forKey: "feature.lockCoords") == nil ? false : UserDefaults.standard.bool(forKey: "feature.lockCoords"), lockPlace: UserDefaults.standard.object(forKey: "feature.lockPlace") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockPlace"), lockWeather: UserDefaults.standard.object(forKey: "feature.lockWeather") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockWeather"))
+            let state = CompassAttributes.ContentState(heading: heading, direction: dirs[idx], level: "", tilt: UserDefaults.standard.bool(forKey: "compass.tubeLevel") ? tv7 : tiltAngle, altitude: UserDefaults.standard.object(forKey: "feature.islandAltitude") != nil && !UserDefaults.standard.bool(forKey: "feature.islandAltitude") ? -99999 : altitude, pressure: UserDefaults.standard.object(forKey: "feature.islandPressure") != nil && !UserDefaults.standard.bool(forKey: "feature.islandPressure") ? -1 : pressure, place: (UserDefaults.standard.object(forKey: "feature.lockPlace") == nil || UserDefaults.standard.bool(forKey: "feature.lockPlace")) ? (place == "—" ? "" : place) : "", latitude: UserDefaults.standard.bool(forKey: "feature.lockCoords") ? latitude : 0, longitude: UserDefaults.standard.bool(forKey: "feature.lockCoords") ? longitude : 0, tiltX: tiltX, tiltY: tiltY, speed: UserDefaults.standard.integer(forKey: "feature.smallMode") == 0 ? -speedKmh - 1 : speedKmh, bigSpeed: UserDefaults.standard.object(forKey: "feature.islandSpeed") == nil || UserDefaults.standard.bool(forKey: "feature.islandSpeed") ? speedKmh : -1, smallMode: UserDefaults.standard.object(forKey: "feature.smallMode") == nil ? 0 : UserDefaults.standard.integer(forKey: "feature.smallMode"), weather: weatherText, weatherIcon: weatherIcon, aqi: aqi, humidity: humidity, windDir: windDir, windText: weatherDetail.split(separator: "\n").count > 1 ? String(weatherDetail.split(separator: "\n")[1]) : "", feelsLike: feelsLike, quake: UserDefaults.standard.string(forKey: "quake.island") ?? "", quakeCountdown: max(0, Int((UserDefaults.standard.double(forKey: "quake.end") - Date().timeIntervalSince1970).rounded())), quakeEnd: UserDefaults.standard.double(forKey: "quake.end"), islandLevel: UserDefaults.standard.bool(forKey: "feature.islandLevel"), lockCompass: UserDefaults.standard.object(forKey: "feature.lockCompass") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockCompass"), lockLevel: false, lockSpeed: UserDefaults.standard.object(forKey: "feature.lockSpeed") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockSpeed"), lockAltitude: UserDefaults.standard.object(forKey: "feature.lockAltitude") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockAltitude"), lockPressure: UserDefaults.standard.object(forKey: "feature.lockPressure") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockPressure"), lockCoords: UserDefaults.standard.object(forKey: "feature.lockCoords") == nil ? false : UserDefaults.standard.bool(forKey: "feature.lockCoords"), lockPlace: UserDefaults.standard.object(forKey: "feature.lockPlace") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockPlace"), lockWeather: UserDefaults.standard.object(forKey: "feature.lockWeather") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockWeather"), navActive: MapNavigationManager.shared.navigating || MapNavigationManager.shared.arrived, navInstruction: MapNavigationManager.shared.instruction, navTurnDistance: MapNavigationManager.shared.islandTurnText, navRemaining: MapNavigationManager.shared.islandRemainingText, navArrival: MapNavigationManager.shared.islandArrivalText, navDestination: MapNavigationManager.shared.destinationName, navSpeed: MapNavigationManager.shared.currentSpeedKmh, navIcon: MapNavigationManager.shared.islandIcon)
             Task { for extra in Activity<CompassAttributes>.activities.dropFirst() { await extra.end(nil, dismissalPolicy: .immediate) }; if Activity<CompassAttributes>.activities.isEmpty, UserDefaults.standard.bool(forKey: "feature.lockScreen") { _ = try? Activity<CompassAttributes>.request(attributes: CompassAttributes(), content: .init(state: state, staleDate: Date().addingTimeInterval(3600))) }; for a in Activity<CompassAttributes>.activities { await a.update(.init(state: state, staleDate: Date().addingTimeInterval(3600)), alertConfiguration: (!state.quake.isEmpty && UserDefaults.standard.string(forKey: "quake.alerted") != state.quake) ? { UserDefaults.standard.set(state.quake, forKey: "quake.alerted"); return AlertConfiguration(title: "地震预警", body: "\(state.quake)", sound: .default) }() : nil) } }
         }
     }
@@ -5823,7 +7285,7 @@ struct CV7: View {
         let idx = Int((age / synodic * 8).rounded()) % 8
         return (fmt(rise), fmt(rise + 745), lang.lang == .zh ? namesZh[idx] : namesEn[idx])
     }
-    func fq7() { guard let url = URL(string: NCVault.s(16224)) else { return }; URLSession.shared.dataTask(with: url) { data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }; var items: [String] = []; for i in 1...20 { if let it = obj["No\(i)"] as? [String: Any], let loc = it["location"] as? String, let mag = it["magnitude"] as? String, let time = it["time"] as? String { items.append("\(loc)  \(mag)级\n\(time)") } }; DispatchQueue.main.async { quakeItems = items; if quakeAlert, compass.latitude != 0, let first = obj["No1"] as? [String: Any], let la = Double(first["latitude"] as? String ?? ""), let lo = Double(first["longitude"] as? String ?? ""), let loc = first["location"] as? String, let mag = first["magnitude"] as? String { let dLat = (la - compass.latitude) * 111; let dLon = (lo - compass.longitude) * 96; let dist = Int((dLat*dLat + dLon*dLon).squareRoot()); if dist < 1000 { quakeCountdown = max(0, Int(Double(dist) / 3.5)); quakeAlertText = "\(loc) \(mag)级 距你\(dist)公里"; UserDefaults.standard.set(quakeAlertText, forKey: "quake.island"); UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + Double(quakeCountdown), forKey: "quake.end"); showQuakeAlert = true } } }; if let u2 = URL(string: NCVault.s(16225)) { URLSession.shared.dataTask(with: u2) { d2, _, _ in guard let d2 = d2, let o2 = try? JSONSerialization.jsonObject(with: d2) as? [String: Any], let feats = o2["features"] as? [[String: Any]] else { return }; var extra: [String] = []; for f in feats.prefix(10) { if let props = f["properties"] as? [String: Any], let place = props["place"] as? String, let mag = props["mag"] as? Double { extra.append("\(place)  \(mag)级") } }; DispatchQueue.main.async { quakeItems = items + extra; UserDefaults.standard.set(quakeItems, forKey: "quakeHistory") } }.resume() } }.resume() }
+    func fq7() { guard let url = URL(string: NCVault.s(16314)) else { return }; URLSession.shared.dataTask(with: url) { data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }; var items: [String] = []; for i in 1...20 { if let it = obj["No\(i)"] as? [String: Any], let loc = it["location"] as? String, let mag = it["magnitude"] as? String, let time = it["time"] as? String { items.append("\(loc)  \(mag)级\n\(time)") } }; DispatchQueue.main.async { quakeItems = items; if quakeAlert, compass.latitude != 0, let first = obj["No1"] as? [String: Any], let la = Double(first["latitude"] as? String ?? ""), let lo = Double(first["longitude"] as? String ?? ""), let loc = first["location"] as? String, let mag = first["magnitude"] as? String { let dLat = (la - compass.latitude) * 111; let dLon = (lo - compass.longitude) * 96; let dist = Int((dLat*dLat + dLon*dLon).squareRoot()); if dist < 1000 { quakeCountdown = max(0, Int(Double(dist) / 3.5)); quakeAlertText = "\(loc) \(mag)级 距你\(dist)公里"; UserDefaults.standard.set(quakeAlertText, forKey: "quake.island"); UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + Double(quakeCountdown), forKey: "quake.end"); showQuakeAlert = true } } }; if let u2 = URL(string: NCVault.s(16315)) { URLSession.shared.dataTask(with: u2) { d2, _, _ in guard let d2 = d2, let o2 = try? JSONSerialization.jsonObject(with: d2) as? [String: Any], let feats = o2["features"] as? [[String: Any]] else { return }; var extra: [String] = []; for f in feats.prefix(10) { if let props = f["properties"] as? [String: Any], let place = props["place"] as? String, let mag = props["mag"] as? Double { extra.append("\(place)  \(mag)级") } }; DispatchQueue.main.async { quakeItems = items + extra; UserDefaults.standard.set(quakeItems, forKey: "quakeHistory") } }.resume() } }.resume() }
     private var wt7: String { lang.lang == .zh ? compass.weatherText : compass.weatherText.replacingOccurrences(of: "多云", with: "Cloudy") }
     private var wd7: String { let base = lang.lang == .zh ? compass.weatherDetail : compass.weatherDetail.replacingOccurrences(of: "湿度", with: "Humidity").replacingOccurrences(of: "降水量", with: "Rain"); let aqi = compass.aqi >= 0 ? (lang.lang == .zh ? "\n空气质量 \(Int(compass.aqi.rounded()))" : "\nAQI \(Int(compass.aqi.rounded()))") : ""; let uv = compass.uvIndex >= 0 ? (lang.lang == .zh ? "\n紫外线 \(Int(compass.uvIndex.rounded()))" : "\nUV \(Int(compass.uvIndex.rounded()))") : ""; let feels = compass.feelsLike > -900 ? (lang.lang == .zh ? "\n体感温度 \(Int(compass.feelsLike.rounded()))°" : "\nFeels like \(Int(compass.feelsLike.rounded()))°") : ""; let vis = compass.visibilityKm >= 0 ? (lang.lang == .zh ? "\n能见度 \(String(format: "%.1f", compass.visibilityKm))公里" : "\nVisibility \(String(format: "%.1f", compass.visibilityKm)) km") : ""; return base + aqi + uv + feels + vis }
     private var direction: String {
@@ -5973,7 +7435,7 @@ struct CV7: View {
             }
         }
         .onAppear { compass.start(); Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in if quakeAlert { fq7() } }; if quakeItems.isEmpty { quakeItems = UserDefaults.standard.stringArray(forKey: "quakeHistory") ?? [] }; if quakeAlert { fq7() } }
-        .fullScreenCover(isPresented: $showQuakeAlert) { ZStack { Color.clear.onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in if showQuakeAlert { quakeCountdown = UserDefaults.standard.integer(forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play() } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error) } }; LinearGradient(colors: [Color.red, Color(red: 0.6, green: 0, blue: 0)], startPoint: .top, endPoint: .bottom).ignoresSafeArea(); VStack(spacing: 24) { Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 70)).foregroundColor(.white); Text(lang.lang == .zh ? "地震预警" : "Earthquake Alert").font(.system(size: 44, weight: .bold)).foregroundColor(.white); Text(UserDefaults.standard.string(forKey: "quake.island") ?? "").font(.system(size: 24, weight: .bold)).foregroundColor(.white); if quakeCountdown > 1 { Text(Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: "quake.end")), style: .timer).font(.system(size: 80, weight: .bold)).foregroundColor(.yellow) }; Text(quakeCountdown > 1 ? (lang.lang == .zh ? "秒后到达" : "seconds") : (lang.lang == .zh ? "地震波已到达" : "Arrived")).font(.system(size: quakeCountdown > 1 ? 28 : 32, weight: .bold)).foregroundColor(.yellow); Text(lang.lang == .zh ? "请远离玻璃和高处物品" : "Stay away from glass").font(.system(size: 28, weight: .bold)).foregroundColor(.white).foregroundColor(.white).multilineTextAlignment(.center).padding(); Button(lang.lang == .zh ? "知道了" : "OK") { showQuakeAlert = false; QuakeSound.shared.stop(); UserDefaults.standard.set("", forKey: "quake.island") }.font(.title3.bold()).foregroundColor(.red).padding(.horizontal, 50).padding(.vertical, 14).background(Capsule().fill(Color.white)) } } }
+        .fullScreenCover(isPresented: $showQuakeAlert) { ZStack { Color.clear.onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in if showQuakeAlert { quakeCountdown = UserDefaults.standard.integer(forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play() } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error) } }; LinearGradient(colors: [Color.red, Color(red: 0.6, green: 0, blue: 0)], startPoint: .top, endPoint: .bottom).ignoresSafeArea(); VStack(spacing: 24) { Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 70)).foregroundColor(.white); Text(lang.lang == .zh ? "地震预警" : "Earthquake Alert").font(.system(size: 44, weight: .bold)).foregroundColor(.white); Text(UserDefaults.standard.string(forKey: "quake.island") ?? "").font(.system(size: 24, weight: .bold)).foregroundColor(.white); if quakeCountdown > 1 { Text(Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: "quake.end")), style: .timer).font(.system(size: 80, weight: .bold)).foregroundColor(.yellow) }; Text(quakeCountdown > 1 ? (lang.lang == .zh ? "秒后到达" : "seconds") : (lang.lang == .zh ? "地震波已到达" : "Arrived")).font(.system(size: quakeCountdown > 1 ? 28 : 32, weight: .bold)).foregroundColor(.yellow); Text(lang.lang == .zh ? "请远离玻璃和高处物品" : "Stay away from glass").font(.system(size: 28, weight: .bold)).foregroundColor(.white).foregroundColor(.white).multilineTextAlignment(.center).padding(); Button(lang.lang == .zh ? "知道了" : "OK") { showQuakeAlert = false; QuakeSound.shared.stop(); UserDefaults.standard.set("", forKey: "quake.island"); CM7.shared.pushIsland(force: true) }.font(.title3.bold()).foregroundColor(.red).padding(.horizontal, 50).padding(.vertical, 14).background(Capsule().fill(Color.white)) } } }
         .fullScreenCover(isPresented: $showQuakes) { ZStack { LinearGradient(colors: [Color(red: 0.85, green: 0.08, blue: 0.10), Color(red: 0.45, green: 0.02, blue: 0.05)], startPoint: .top, endPoint: .bottom).ignoresSafeArea(); VStack(spacing: 12) { HStack { Text(lang.lang == .zh ? "地震信息" : "Earthquakes").font(.title.bold()).foregroundColor(.white); Spacer(); Button(lang.lang == .zh ? "清空历史" : "Clear") { quakeItems = []; UserDefaults.standard.removeObject(forKey: "quakeHistory") }.foregroundColor(.white) }.padding(); ScrollView { VStack(spacing: 10) { ForEach(quakeItems, id: \.self) { item in Text(item).foregroundColor(.white).frame(maxWidth: .infinity, alignment: .leading).padding().background(RoundedRectangle(cornerRadius: 16).fill(Color.white.opacity(0.16))) } }.padding(.horizontal) }; Divider(); Button { showQuakes = false } label: { Text(lang.lang == .zh ? "关闭" : "Close").font(.headline).foregroundColor(.red).frame(maxWidth: .infinity).padding(.vertical, 16).background(RoundedRectangle(cornerRadius: 28).fill(Color.white.opacity(0.92))) }.padding(.horizontal, 24).padding(.vertical, 16) } } }
     }
 }
@@ -6836,6 +8298,14 @@ struct CompassAttributes: ActivityAttributes {
         var lockCoords: Bool = true
         var lockPlace: Bool = true
         var lockWeather: Bool = true
+        var navActive: Bool = false
+        var navInstruction: String = ""
+        var navTurnDistance: String = ""
+        var navRemaining: String = ""
+        var navArrival: String = ""
+        var navDestination: String = ""
+        var navSpeed: Double = 0
+        var navIcon: String = "arrow.up"
     }
 }
 #endif

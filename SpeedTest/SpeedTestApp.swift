@@ -6143,7 +6143,6 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         Button { showLanguage = true } label: { HStack { HStack(spacing: 10) { ZStack { Circle().fill(Color.blue).frame(width: 36, height: 36); Image(systemName: "globe").foregroundColor(.white).font(.system(size: 20)) }; Text(lang.lang == .zh ? "语言" : "Language") }.foregroundColor(.primary); Spacer(); Text(lang.setting == .system ? t(.langSystem) : (lang.setting == .zh ? "中文" : "English")).foregroundColor(.gray); Image(systemName: "chevron.right").foregroundColor(.gray) } }
                         Divider()
-                        Divider()
                         Button { showLockScreen = true } label: { HStack { HStack(spacing: 10) { ZStack { Circle().fill(Color(red: 0.45, green: 0.45, blue: 1)).frame(width: 36, height: 36); Image(systemName: "macbook.and.iphone").foregroundColor(.white).font(.system(size: 16)) }; Text(lang.lang == .zh ? "显示" : "Display") }.foregroundColor(.primary); Spacer(); Image(systemName: "chevron.right").foregroundColor(.gray) }.contentShape(Rectangle()) }
                     }
                     .padding()

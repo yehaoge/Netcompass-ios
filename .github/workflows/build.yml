@@ -1,0 +1,89 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Inject vault key
+        env:
+          BEIMENG: ${{ secrets.BEIMENG }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, sys
+          secret = os.environ.get("BEIMENG", "")
+          if not secret:
+              print("::error::BEIMENG secret is missing; encrypted NetCompass data cannot be built.")
+              sys.exit(1)
+          key = hashlib.sha256(secret.encode()).digest()
+          mask = hashlib.sha256(b"netcompass-vault-mask" + secret.encode()).digest()
+          masked = bytes(a ^ b for a, b in zip(key, mask))
+          def arr(name, data):
+              return "    private static let %s: [UInt8] = [%s]" % (name, ", ".join(str(x) for x in data))
+          lines = [
+              "import Foundation",
+              "",
+              "// Generated in CI from the BEIMENG secret. Do not commit this generated file.",
+              "enum NCVaultKey {",
+              arr("a", masked[:16]),
+              arr("b", masked[16:]),
+              arr("c", mask[:16]),
+              arr("d", mask[16:]),
+              "    static func bytes() -> [UInt8] {",
+              "        zip(a, c).map { $0 ^ $1 } + zip(b, d).map { $0 ^ $1 }",
+              "    }",
+              "}",
+              "",
+          ]
+          with open("SpeedTest/VaultKey.swift", "w") as f:
+              f.write("\n".join(lines))
+          PY
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: List schemes
+        run: xcodebuild -list -project SpeedTest.xcodeproj
+
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -project SpeedTest.xcodeproj \
+            -scheme SpeedTest \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/SpeedTest.app"
+          test -d "$APP_PATH"
+          rm -rf Payload NetCompass.ipa
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r NetCompass.ipa Payload
+          ls -lh NetCompass.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NetCompass-ipa
+          path: NetCompass.ipa

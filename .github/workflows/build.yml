@@ -22,7 +22,7 @@ jobs:
           import hashlib, os, sys
           secret = os.environ.get("BEIMENG", "")
           if not secret:
-              print("::error::BEIMENG secret is missing; encrypted NetCompass data cannot be built.")
+              print("::error::BEIMENG secret is missing; encrypted Netcompass data cannot be built.")
               sys.exit(1)
           key = hashlib.sha256(secret.encode()).digest()
           mask = hashlib.sha256(b"netcompass-vault-mask" + secret.encode()).digest()
@@ -77,13 +77,13 @@ jobs:
         run: |
           APP_PATH="build/Build/Products/Release-iphoneos/SpeedTest.app"
           test -d "$APP_PATH"
-          rm -rf Payload NetCompass.ipa
+          rm -rf Payload Netcompass.ipa
           mkdir Payload
           cp -R "$APP_PATH" Payload/
-          zip -r NetCompass.ipa Payload
-          ls -lh NetCompass.ipa
+          zip -r Netcompass.ipa Payload
+          ls -lh Netcompass.ipa
 
       - uses: actions/upload-artifact@v4
         with:
-          name: NetCompass-ipa
-          path: NetCompass.ipa
+          name: Netcompass-ipa
+          path: Netcompass.ipa

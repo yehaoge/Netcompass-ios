@@ -115,7 +115,7 @@ final class LanguageManager: ObservableObject {
     private typealias Pair = (zh: String, en: String)
 
     private static let table: [K: Pair] = [
-        .title: ("netcompass", "netcompass"),
+        .title: ("Netcompass", "Netcompass"),
         .connection: ("连接方式", "Connection"),
         .localIP: ("局域网 IP", "Local IP"),
         .subnetMask: ("子网掩码", "Subnet Mask"),
@@ -5927,14 +5927,14 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showUpdate) {
             UpdatePageView(zh: lang.lang == .zh, version: updateVersion, notes: updateNotes,
-                           link: updateURL.isEmpty ? "https://github.com/yehaoge/netcompass-ios/releases/latest" : updateURL)
+                           link: updateURL.isEmpty ? "https://github.com/yehaoge/Netcompass-ios/releases/latest" : updateURL)
         }
     }
 
     private func checkUpdate(manual: Bool = false) {
-        guard let url = URL(string: "https://api.github.com/repos/yehaoge/netcompass-ios/releases/latest") else { return }
+        guard let url = URL(string: "https://api.github.com/repos/yehaoge/Netcompass-ios/releases/latest") else { return }
         var req = URLRequest(url: url, timeoutInterval: 10)
-        req.setValue("netcompass", forHTTPHeaderField: "User-Agent")
+        req.setValue("Netcompass", forHTTPHeaderField: "User-Agent")
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         URLSession.shared.dataTask(with: req) { data, _, _ in
             guard let data = data,
@@ -5957,7 +5957,7 @@ struct ContentView: View {
                 DispatchQueue.main.async {
                     updateVersion = latest
                     updateNotes = obj["body"] as? String ?? ""
-                    updateURL = obj["html_url"] as? String ?? "https://github.com/yehaoge/netcompass-ios/releases/latest"
+                    updateURL = obj["html_url"] as? String ?? "https://github.com/yehaoge/Netcompass-ios/releases/latest"
                     showUpdate = true
                 }
             } else if manual {
@@ -6171,7 +6171,7 @@ struct ContentView: View {
                         Divider()
                         HStack { Text(lang.lang == .zh ? "自动检查更新" : "Auto Check Updates"); Spacer(); Toggle("", isOn: $autoCheckUpdate).labelsHidden().tint(.black) }
                         Divider()
-                        Link(destination: URL(string: "https://github.com/yehaoge/netcompass-ios")!) { HStack { Text(lang.lang == .zh ? "项目与更新" : "Project & Updates").foregroundColor(.primary); Spacer(); Image(systemName: "chevron.right").foregroundColor(.gray) }.contentShape(Rectangle()) }
+                        Link(destination: URL(string: "https://github.com/yehaoge/Netcompass-ios")!) { HStack { Text(lang.lang == .zh ? "项目与更新" : "Project & Updates").foregroundColor(.primary); Spacer(); Image(systemName: "chevron.right").foregroundColor(.gray) }.contentShape(Rectangle()) }
                         Divider()
                         Button { showIntro = true } label: { HStack { Text(lang.lang == .zh ? "查看详细介绍" : "View Detailed Introduction").foregroundColor(.primary); Spacer(); Image(systemName: "chevron.right").foregroundColor(.gray) }.contentShape(Rectangle()) }
                         Divider()
@@ -6193,7 +6193,7 @@ struct ContentView: View {
         if #available(iOS 16.2, *) {
             #if canImport(ActivityKit)
             if on {
-                if !ActivityAuthorizationInfo().areActivitiesEnabled { islandError = lang.lang == .zh ? "系统实时活动没开，去设置里打开 netcompass 的实时活动" : "Live Activities are off in Settings"; return }
+                if !ActivityAuthorizationInfo().areActivitiesEnabled { islandError = lang.lang == .zh ? "系统实时活动没开，去设置里打开 Netcompass 的实时活动" : "Live Activities are off in Settings"; return }
                 let attrs = CompassAttributes()
                 let state = CompassAttributes.ContentState(heading: 0, direction: lang.lang == .zh ? "北" : "N", level: UserDefaults.standard.bool(forKey: "compass.tubeLevel") ? "管式" : "牛眼")
                 Task { @MainActor in for a in Activity<CompassAttributes>.activities { await a.end(nil, dismissalPolicy: .immediate) }; do { _ = try Activity<CompassAttributes>.request(attributes: attrs, content: .init(state: state, staleDate: Date().addingTimeInterval(3600))); islandStatus = lang.lang == .zh ? "已开启" : "On" } catch { islandError = error.localizedDescription } }
@@ -6276,14 +6276,14 @@ struct ContentView: View {
 
     private var disclaimerSheet: some View {
         let sections: [(String, String)] = lang.lang == .zh ? [
-            ("1. 软件性质", "netcompass 是第三方网络测速工具，本身不提供网络服务。"),
+            ("1. 软件性质", "Netcompass 是第三方网络测速工具，本身不提供网络服务。"),
             ("2. 测速节点", "测速节点取自公开第三方来源，软件将联网完成测速。"),
             ("3. 版权与用途", "本项目仅供个人学习交流，禁止商用、违规使用。请遵守当地网络相关法律法规。"),
             ("4. 隐私", "开发者不会主动收集用户数据；定位、IP 查询等相关信息仅在设备本地或测速请求过程临时使用。"),
             ("5. 免责", "本软件按“现状”提供，在法律允许范围内，开发者不对使用本软件带来的任何损失负责。"),
             ("6. 其他", "如节点链接涉及侵权，请联系我，核实后及时删除。")
         ] : [
-            ("1. Nature of the App", "netcompass is a third-party network speed test tool and does not itself provide network services."),
+            ("1. Nature of the App", "Netcompass is a third-party network speed test tool and does not itself provide network services."),
             ("2. Test Nodes", "Test nodes come from public third-party sources. The app connects to the network to perform speed tests."),
             ("3. Copyright & Use", "This project is for personal learning and exchange only. Commercial or unlawful use is prohibited. Please comply with local network laws and regulations."),
             ("4. Privacy", "The developer does not actively collect user data. Location, IP lookup and related information are used only on the device or temporarily during speed test requests."),
@@ -6295,7 +6295,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     Image(systemName: "exclamationmark.shield").font(.largeTitle).foregroundColor(.red)
                     Text(lang.lang == .zh ? "免责声明" : "Disclaimer").font(.largeTitle.bold())
-                    Text(lang.lang == .zh ? "使用 netcompass 前请阅读以下条款，点按“同意并继续”即表示接受。" : "Please read the following terms before using netcompass. Tapping \"Agree and Continue\" means you accept them.").foregroundColor(.gray)
+                    Text(lang.lang == .zh ? "使用 Netcompass 前请阅读以下条款，点按“同意并继续”即表示接受。" : "Please read the following terms before using Netcompass. Tapping \"Agree and Continue\" means you accept them.").foregroundColor(.gray)
                     ForEach(sections.indices, id: \.self) { i in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(sections[i].0).font(.headline)

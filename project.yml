@@ -11,7 +11,7 @@ targets:
     info:
       path: SpeedTest/Info.plist
       properties:
-        CFBundleDisplayName: netcompass
+        CFBundleDisplayName: Netcompass
         CFBundleName: $(PRODUCT_NAME)
         CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)

@@ -5801,7 +5801,7 @@ struct CV7: View {
         }
         .onAppear { compass.start(); Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in if quakeAlert { fq7() } }; if quakeItems.isEmpty { quakeItems = UserDefaults.standard.stringArray(forKey: "quakeHistory") ?? [] }; if quakeAlert { fq7() } }
         .fullScreenCover(isPresented: $showQuakeAlert) { ZStack { Color.clear.onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in if showQuakeAlert { quakeCountdown = UserDefaults.standard.integer(forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play() } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error) } }; LinearGradient(colors: [Color.red, Color(red: 0.6, green: 0, blue: 0)], startPoint: .top, endPoint: .bottom).ignoresSafeArea(); VStack(spacing: 24) { Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 70)).foregroundColor(.white); Text(lang.lang == .zh ? "地震预警" : "Earthquake Alert").font(.system(size: 44, weight: .bold)).foregroundColor(.white); Text(UserDefaults.standard.string(forKey: "quake.island") ?? "").font(.system(size: 24, weight: .bold)).foregroundColor(.white); if quakeCountdown > 0 { Text(Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: "quake.end")), style: .timer).font(.system(size: 80, weight: .bold)).foregroundColor(.yellow) }; Text(quakeCountdown > 0 ? (lang.lang == .zh ? "秒后到达" : "seconds") : (lang.lang == .zh ? "地震波已到达" : "Arrived")).font(.system(size: quakeCountdown > 0 ? 28 : 32, weight: .bold)).foregroundColor(.yellow); Text(lang.lang == .zh ? "请远离玻璃和高处物品" : "Stay away from glass").font(.system(size: 28, weight: .bold)).foregroundColor(.white).foregroundColor(.white).multilineTextAlignment(.center).padding(); Button(lang.lang == .zh ? "知道了" : "OK") { showQuakeAlert = false; QuakeSound.shared.stop(); UserDefaults.standard.set("", forKey: "quake.island") }.font(.title3.bold()).foregroundColor(.red).padding(.horizontal, 50).padding(.vertical, 14).background(Capsule().fill(Color.white)) } } }
-        .sheet(isPresented: $showQuakes) { VStack(spacing: 12) { HStack { Text(lang.lang == .zh ? "地震信息" : "Earthquakes").font(.title.bold()); Spacer(); Button(lang.lang == .zh ? "清空历史" : "Clear") { quakeItems = []; UserDefaults.standard.removeObject(forKey: "quakeHistory") }.foregroundColor(.red) }.padding(); ScrollView { VStack(spacing: 10) { ForEach(quakeItems, id: \.self) { item in Text(item).frame(maxWidth: .infinity, alignment: .leading).padding().background(RoundedRectangle(cornerRadius: 16).fill(Color.gray.opacity(0.12))) } }.padding(.horizontal) }; Button(lang.lang == .zh ? "关闭" : "Close") { showQuakes = false }.padding() } }
+        .fullScreenCover(isPresented: $showQuakes) { VStack(spacing: 12) { HStack { Text(lang.lang == .zh ? "地震信息" : "Earthquakes").font(.title.bold()); Spacer(); Button(lang.lang == .zh ? "清空历史" : "Clear") { quakeItems = []; UserDefaults.standard.removeObject(forKey: "quakeHistory") }.foregroundColor(.red) }.padding(); ScrollView { VStack(spacing: 10) { ForEach(quakeItems, id: \.self) { item in Text(item).frame(maxWidth: .infinity, alignment: .leading).padding().background(RoundedRectangle(cornerRadius: 16).fill(Color.gray.opacity(0.12))) } }.padding(.horizontal) }; Divider(); Button { showQuakes = false } label: { Text(lang.lang == .zh ? "关闭" : "Close").font(.headline).foregroundColor(.blue).frame(maxWidth: .infinity).padding(.vertical, 16).background(RoundedRectangle(cornerRadius: 28).fill(Color.blue.opacity(0.12))) }.padding(.horizontal, 24).padding(.vertical, 16) } }
     }
 }
 
@@ -6006,7 +6006,7 @@ struct ContentView: View {
                 }.ignoresSafeArea()
             )
             .navigationBarHidden(true)
-            .sheet(isPresented: $showLanguage) {
+            .fullScreenCover(isPresented: $showLanguage) {
             ZStack { Color(red: 0.95, green: 0.95, blue: 0.97).ignoresSafeArea()
             VStack(alignment: .leading, spacing: 16) {
                 HStack { Button { showLanguage = false } label: { Image(systemName: "chevron.left").font(.title2.bold()).foregroundColor(.black).frame(width: 44, height: 44).background(Circle().fill(Color.white)) }; Spacer() }
@@ -6020,7 +6020,7 @@ struct ContentView: View {
                 Spacer()
             }.padding() }
         }
-        .sheet(isPresented: $showIPQuery) {
+        .fullScreenCover(isPresented: $showIPQuery) {
                 IQ7(lang: lang, initialIP: info.publicIP == "—" ? "" : info.publicIP)
             }
             .sheet(isPresented: $showAbout) {
@@ -6186,10 +6186,10 @@ struct ContentView: View {
         .padding()
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Color(red: 0.95, green: 0.95, blue: 0.97).ignoresSafeArea())
-        .sheet(isPresented: $showLockScreen) { lockScreenSheet }
-        .sheet(isPresented: $showDisclaimer) { disclaimerSheet }
-        .sheet(isPresented: $showIntro) { introSheet }
-        .sheet(isPresented: $showLicense) { NavigationView { ScrollView { Text(lang.lang == .zh ? "Netcompass 使用 GNU 通用公共许可证第 3 版（GPL-3.0）。\n\n你可以自由使用、复制、修改和发布本软件，但修改后发布时必须公开源代码，并继续使用 GPL-3.0 许可证。\n\n本软件按原样提供，不提供任何担保。\n\n完整许可证文本见项目仓库的 LICENSE 文件。" : "Netcompass is licensed under the GNU General Public License v3.0 (GPL-3.0).\n\nYou may use, copy, modify and distribute this software, but modified versions must be released with source code under GPL-3.0.\n\nThis software is provided as-is, without warranty.\n\nSee the LICENSE file in the project repository for the full text.").padding() }.navigationTitle(lang.lang == .zh ? "许可证" : "License") } }
+        .fullScreenCover(isPresented: $showLockScreen) { lockScreenSheet }
+        .fullScreenCover(isPresented: $showDisclaimer) { disclaimerSheet }
+        .fullScreenCover(isPresented: $showIntro) { introSheet }
+        .fullScreenCover(isPresented: $showLicense) { NavigationView { ScrollView { Text(lang.lang == .zh ? "Netcompass 使用 GNU 通用公共许可证第 3 版（GPL-3.0）。\n\n你可以自由使用、复制、修改和发布本软件，但修改后发布时必须公开源代码，并继续使用 GPL-3.0 许可证。\n\n本软件按原样提供，不提供任何担保。\n\n完整许可证文本见项目仓库的 LICENSE 文件。" : "Netcompass is licensed under the GNU General Public License v3.0 (GPL-3.0).\n\nYou may use, copy, modify and distribute this software, but modified versions must be released with source code under GPL-3.0.\n\nThis software is provided as-is, without warranty.\n\nSee the LICENSE file in the project repository for the full text.").padding() }.navigationTitle(lang.lang == .zh ? "许可证" : "License") } .safeAreaInset(edge: .bottom) { VStack(spacing: 0) { Divider(); Button { showLicense = false } label: { Text(lang.lang == .zh ? "关闭" : "Close").font(.headline).foregroundColor(.red).frame(maxWidth: .infinity).padding(.vertical, 16).background(RoundedRectangle(cornerRadius: 28).fill(Color.red.opacity(0.12))) }.padding(.horizontal, 24).padding(.vertical, 16) }.background(Color.white) } }
     }
 
 

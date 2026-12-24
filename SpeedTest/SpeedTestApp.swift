@@ -5844,7 +5844,7 @@ struct ContentView: View {
     @State private var showAbout = false
     @State private var showLanguage = false
     @State private var showLockScreen = false
-    @AppStorage("feature.lockScreen") private var lockScreen = false
+    @AppStorage("feature.lockScreen") private var lockScreen = true
     @AppStorage("feature.lockCompass") private var lockCompass = true
     @AppStorage("feature.lockLevel") private var lockLevel = true
     @AppStorage("feature.lockSpeed") private var lockSpeed = true

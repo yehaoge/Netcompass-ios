@@ -444,3 +444,11 @@ A clean network speed test tool for iOS, supporting up to 10000 Mbps (10 Gbps). 
 下载 IPA 后，用 AltStore 或 Sideloadly 签名安装。
 
 Download the IPA and sign it for installation using AltStore or Sideloadly
+
+## 免责声明/Disclaimer
+
+Netcompass 是第三方网络测速与指南针工具，本身不提供网络服务。测速节点取自公开第三方来源，节点可用性与测速准确性不作保证；天气预报、地震信息等数据来自第三方公开接口，仅供参考。
+
+源代码使用 GPL-3.0 许可证开源，修改后发布必须公开源代码。节点、IP 查询与天气等接口数据经加密保护，不随仓库公开。
+
+使用本软件产生的流量费用、数据损失或其他后果，由使用者自行承担，开发者不承担责任。请遵守当地法律法规，禁止违规使用。如节点链接涉及侵权，请联系作者，核实后及时删除。

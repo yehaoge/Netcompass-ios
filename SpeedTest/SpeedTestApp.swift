@@ -5867,6 +5867,7 @@ struct ContentView: View {
     @State private var islandError = ""
     @State private var islandStatus = ""
     @State private var showDisclaimer = false
+    @State private var showLicense = false
     @State private var showIntro = false
     @AppStorage("autoCheckUpdate") private var autoCheckUpdate = true
     @State private var showIPQuery = false
@@ -6176,6 +6177,8 @@ struct ContentView: View {
                         Button { showIntro = true } label: { HStack { Text(lang.lang == .zh ? "查看详细介绍" : "View Detailed Introduction").foregroundColor(.primary); Spacer(); Image(systemName: "chevron.right").foregroundColor(.gray) }.contentShape(Rectangle()) }
                         Divider()
                         Button { showDisclaimer = true } label: { HStack { Text(lang.lang == .zh ? "查看完整免责声明" : "View Full Disclaimer").foregroundColor(.primary); Spacer() }.contentShape(Rectangle()) }
+                        Divider()
+                        Button { showLicense = true } label: { HStack { Text(lang.lang == .zh ? "许可证" : "License").foregroundColor(.primary); Spacer(); Text("GPL-3.0").foregroundColor(.gray); Image(systemName: "chevron.right").foregroundColor(.gray) }.contentShape(Rectangle()) }
                     }
                     .padding()
                     .background(RoundedRectangle(cornerRadius: 20).fill(Color.white))
@@ -6186,6 +6189,7 @@ struct ContentView: View {
         .sheet(isPresented: $showLockScreen) { lockScreenSheet }
         .sheet(isPresented: $showDisclaimer) { disclaimerSheet }
         .sheet(isPresented: $showIntro) { introSheet }
+        .sheet(isPresented: $showLicense) { NavigationView { ScrollView { Text(lang.lang == .zh ? "Netcompass 使用 GNU 通用公共许可证第 3 版（GPL-3.0）。\n\n你可以自由使用、复制、修改和发布本软件，但修改后发布时必须公开源代码，并继续使用 GPL-3.0 许可证。\n\n本软件按原样提供，不提供任何担保。\n\n完整许可证文本见项目仓库的 LICENSE 文件。" : "Netcompass is licensed under the GNU General Public License v3.0 (GPL-3.0).\n\nYou may use, copy, modify and distribute this software, but modified versions must be released with source code under GPL-3.0.\n\nThis software is provided as-is, without warranty.\n\nSee the LICENSE file in the project repository for the full text.").padding() }.navigationTitle(lang.lang == .zh ? "许可证" : "License") } }
     }
 
 
@@ -6277,14 +6281,14 @@ struct ContentView: View {
         let sections: [(String, String)] = lang.lang == .zh ? [
             ("1. 软件性质", "Netcompass 是第三方网络测速工具，本身不提供网络服务。"),
             ("2. 测速节点", "测速节点取自公开第三方来源，软件将联网完成测速。"),
-            ("3. 版权与用途", "本项目仅供个人学习交流，禁止商用、违规使用。请遵守当地网络相关法律法规。"),
+            ("3. 版权与用途", "本项目使用 GPL-3.0 许可证，修改后发布必须公开源代码。请遵守当地网络相关法律法规，禁止违规使用。"),
             ("4. 隐私", "开发者不会主动收集用户数据；定位、IP 查询等相关信息仅在设备本地或测速请求过程临时使用。"),
             ("5. 免责", "本软件按“现状”提供，在法律允许范围内，开发者不对使用本软件带来的任何损失负责。"),
             ("6. 其他", "如节点链接涉及侵权，请联系我，核实后及时删除。")
         ] : [
             ("1. Nature of the App", "Netcompass is a third-party network speed test tool and does not itself provide network services."),
             ("2. Test Nodes", "Test nodes come from public third-party sources. The app connects to the network to perform speed tests."),
-            ("3. Copyright & Use", "This project is for personal learning and exchange only. Commercial or unlawful use is prohibited. Please comply with local network laws and regulations."),
+            ("3. Copyright & Use", "This project is licensed under GPL-3.0. Modified versions must be released with source code. Please comply with local network laws and regulations; unlawful use is prohibited."),
             ("4. Privacy", "The developer does not actively collect user data. Location, IP lookup and related information are used only on the device or temporarily during speed test requests."),
             ("5. Disclaimer", "This app is provided \"as is\". To the extent permitted by law, the developer is not liable for any loss arising from its use."),
             ("6. Other", "If any node link infringes your rights, please contact me and it will be removed promptly after verification.")

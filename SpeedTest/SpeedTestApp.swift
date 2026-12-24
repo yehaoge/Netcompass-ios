@@ -29,7 +29,7 @@ import MapKit
 struct MapPin: Identifiable { let id = UUID(); let coordinate: CLLocationCoordinate2D }
 
 struct MapPageView: View {
-    @ObservedObject var lang: LangStore
+    let zh: Bool
     @State private var region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 39.9042, longitude: 116.4074), span: MKCoordinateSpan(latitudeDelta: 0.08, longitudeDelta: 0.08))
     @State private var pin: MapPin? = nil
     @State private var query = ""
@@ -48,26 +48,26 @@ struct MapPageView: View {
             VStack(spacing: 12) {
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass").foregroundColor(.gray)
-                    TextField(lang.lang == .zh ? "搜索地点或经纬度" : "Search place or coordinates", text: $query, onCommit: search)
+                    TextField(zh ? "搜索地点或经纬度" : "Search place or coordinates", text: $query, onCommit: search)
                         .autocapitalization(.none).disableAutocorrection(true)
-                    Button(lang.lang == .zh ? "搜索" : "Search") { search() }.font(.headline)
+                    Button(zh ? "搜索" : "Search") { search() }.font(.headline)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 13)
                 .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.94)))
                 .shadow(color: Color.black.opacity(0.12), radius: 12, x: 0, y: 4)
                 Spacer()
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(lang.lang == .zh ? "选个位置" : "Pick a place").font(.title3.bold())
-                    Text(message.isEmpty ? (lang.lang == .zh ? "搜索地点或经纬度，蓝点是你的位置" : "Search a place or coordinates. Blue dot is you.") : message)
+                    Text(zh ? "选个位置" : "Pick a place").font(.title3.bold())
+                    Text(message.isEmpty ? (zh ? "搜索地点或经纬度，蓝点是你的位置" : "Search a place or coordinates. Blue dot is you.") : message)
                         .font(.subheadline).foregroundColor(.gray)
                     HStack(spacing: 12) {
                         Button { locateMe() } label: {
-                            Text(lang.lang == .zh ? "定位到我" : "Locate me").font(.headline).foregroundColor(.white)
+                            Text(zh ? "定位到我" : "Locate me").font(.headline).foregroundColor(.white)
                                 .frame(maxWidth: .infinity).padding(.vertical, 14)
                                 .background(RoundedRectangle(cornerRadius: 26).fill(Color.blue))
                         }
                         Button { copyPin() } label: {
-                            Text(lang.lang == .zh ? "复制坐标" : "Copy coordinates").font(.headline).foregroundColor(.blue)
+                            Text(zh ? "复制坐标" : "Copy coordinates").font(.headline).foregroundColor(.blue)
                                 .frame(maxWidth: .infinity).padding(.vertical, 14)
                                 .background(RoundedRectangle(cornerRadius: 26).fill(Color.blue.opacity(0.12)))
                         }
@@ -89,7 +89,7 @@ struct MapPageView: View {
     func copyPin() {
         let c = pin?.coordinate ?? region.center
         UIPasteboard.general.string = String(format: "%.6f, %.6f", c.latitude, c.longitude)
-        message = (lang.lang == .zh ? "已复制 " : "Copied ") + String(format: "%.6f, %.6f", c.latitude, c.longitude)
+        message = (zh ? "已复制 " : "Copied ") + String(format: "%.6f, %.6f", c.latitude, c.longitude)
     }
     func search() {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -113,7 +113,7 @@ struct MapPageView: View {
                     region = MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03))
                     message = item.name ?? text
                 } else {
-                    message = lang.lang == .zh ? "没找到" : "Not found"
+                    message = zh ? "没找到" : "Not found"
                 }
             }
         }
@@ -6015,7 +6015,7 @@ struct ContentView: View {
                 .tabItem { Label(lang.lang == .zh ? "首页" : "Home", systemImage: "house.fill") }
             CV7(lang: lang, placeText: lang.lang == .zh ? info.place : info.placeEn)
                 .tabItem { Label(lang.lang == .zh ? "指南针" : "Compass", systemImage: "location.north.fill") }
-            MapPageView(lang: lang)
+            MapPageView(zh: lang.lang == .zh)
                 .tabItem { Label(lang.lang == .zh ? "地图" : "Map", systemImage: "map.fill") }
             aboutSheet
                 .tabItem { Label(lang.lang == .zh ? "设置" : "Settings", systemImage: "gearshape.fill") }

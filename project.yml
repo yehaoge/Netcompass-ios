@@ -20,6 +20,7 @@ targets:
         CFBundleInfoDictionaryVersion: "6.0"
         LSRequiresIPhoneOS: true
         NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
         UIBackgroundModes: [location, audio]
         NSLocationWhenInUseUsageDescription: 用于显示 GPS 经纬度
         NSMotionUsageDescription: 用于指南针水平仪和气压

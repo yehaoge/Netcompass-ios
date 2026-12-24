@@ -32,8 +32,10 @@ struct MapPin: Identifiable { let id = UUID(); let coordinate: CLLocationCoordin
 struct MapTapView: UIViewRepresentable {
     @Binding var region: MKCoordinateRegion
     @Binding var pin: MapPin?
+    var moveID: Int
     var onMark: (CLLocationCoordinate2D) -> Void
     var onClear: () -> Void
+    var onMove: () -> Void
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> MKMapView {
         let map = MKMapView(); map.delegate = context.coordinator; map.showsUserLocation = true; map.setRegion(region, animated: false)
@@ -43,7 +45,7 @@ struct MapTapView: UIViewRepresentable {
     }
     func updateUIView(_ map: MKMapView, context: Context) {
         context.coordinator.parent = self
-        if context.coordinator.userMoved { context.coordinator.userMoved = false } else if abs(map.region.center.latitude - region.center.latitude) > 0.000001 || abs(map.region.center.longitude - region.center.longitude) > 0.000001 || abs(map.region.span.latitudeDelta - region.span.latitudeDelta) > 0.000001 { map.setRegion(region, animated: true) }
+        if context.coordinator.lastMoveID != moveID { context.coordinator.lastMoveID = moveID; map.setRegion(region, animated: true) }
         let old = map.annotations.filter { !($0 is MKUserLocation) }
         if let pin = pin {
             if old.count != 1 || abs((old.first?.coordinate.latitude ?? 0) - pin.coordinate.latitude) > 0.000001 || abs((old.first?.coordinate.longitude ?? 0) - pin.coordinate.longitude) > 0.000001 {
@@ -52,10 +54,10 @@ struct MapTapView: UIViewRepresentable {
         } else if !old.isEmpty { map.removeAnnotations(old) }
     }
     class Coordinator: NSObject, MKMapViewDelegate {
-        var parent: MapTapView; var userMoved = false; init(_ parent: MapTapView) { self.parent = parent }
+        var parent: MapTapView; var lastMoveID = 0; init(_ parent: MapTapView) { self.parent = parent }
         @objc func longPressed(_ gesture: UILongPressGestureRecognizer) { if gesture.state != .ended { return }; guard let map = gesture.view as? MKMapView else { return }; parent.onMark(map.convert(gesture.location(in: map), toCoordinateFrom: map)) }
         @objc func singleTapped(_ gesture: UITapGestureRecognizer) { parent.onClear() }
-        func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) { userMoved = true; parent.region = mapView.region }
+        func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) { parent.onMove() }
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
             if annotation is MKUserLocation { return nil }
             let id = "pin"; var view = mapView.dequeueReusableAnnotationView(withIdentifier: id) as? MKMarkerAnnotationView
@@ -74,10 +76,11 @@ struct MapPageView: View {
     @State private var pinPlace = ""
     @State private var searchHistory: [String] = UserDefaults.standard.stringArray(forKey: "mapSearchHistory") ?? []
     @State private var showHistory = false
+    @State private var moveID = 0
     private let locationManager = CLLocationManager()
     var body: some View {
         ZStack(alignment: .top) {
-            MapTapView(region: $region, pin: $pin, onMark: { c in showHistory = false; markPin(c) }, onClear: { showHistory = false; clearPin() })
+            MapTapView(region: $region, pin: $pin, moveID: moveID, onMark: { c in showHistory = false; markPin(c) }, onClear: { showHistory = false; clearPin() }, onMove: { if showHistory { showHistory = false } })
             .ignoresSafeArea()
             VStack(spacing: 12) {
                 HStack(spacing: 10) {
@@ -98,14 +101,14 @@ struct MapPageView: View {
                         List {
                             ForEach(searchHistory, id: \.self) { item in
                                 Button { query = item; showHistory = false; search() } label: {
-                                    HStack { Image(systemName: "clock").foregroundColor(.gray); Text(item).foregroundColor(.primary); Spacer() }
+                                    HStack(spacing: 12) { Image(systemName: "clock.arrow.circlepath").foregroundColor(.white).frame(width: 34, height: 34).background(Circle().fill(Color.blue)); Text(item).font(.headline).foregroundColor(.primary); Spacer(); Image(systemName: "chevron.right").foregroundColor(.gray) }.padding(.vertical, 6)
                                 }
                                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                     Button(role: .destructive) { searchHistory.removeAll { $0 == item }; UserDefaults.standard.set(searchHistory, forKey: "mapSearchHistory") } label: { Label(zh ? "删除" : "Delete", systemImage: "trash") }
                                 }
                             }
                         }
-                        .listStyle(.plain).frame(height: CGFloat(min(searchHistory.count, 6)) * 44)
+                        .listStyle(.plain).frame(height: CGFloat(min(searchHistory.count, 6)) * 52)
                     }
                     .padding(16).background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.96))).shadow(color: Color.black.opacity(0.12), radius: 12, x: 0, y: 4)
                 }
@@ -131,7 +134,7 @@ struct MapPageView: View {
                 .background(RoundedRectangle(cornerRadius: 28).fill(Color.white.opacity(0.95)))
                 .shadow(color: Color.black.opacity(0.12), radius: 16, x: 0, y: 6)
             }
-            .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 96).ignoresSafeArea(.keyboard, edges: .bottom)
+            .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 12).ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .onAppear { locationManager.requestWhenInUseAuthorization(); locateMe() }
     }
@@ -153,7 +156,7 @@ struct MapPageView: View {
     func clearPin() { if pin != nil { pin = nil; pinPlace = ""; message = "" } }
     func locateMe() {
         if let loc = locationManager.location {
-            region = MKCoordinateRegion(center: loc.coordinate, span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03))
+            moveID += 1; region = MKCoordinateRegion(center: loc.coordinate, span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03))
         }
     }
     func copyPin() {
@@ -168,7 +171,7 @@ struct MapPageView: View {
         if parts.count == 2, let lat = Double(parts[0].trimmingCharacters(in: .whitespaces)), let lon = Double(parts[1].trimmingCharacters(in: .whitespaces)), abs(lat) <= 90, abs(lon) <= 180 {
             let c = CLLocationCoordinate2D(latitude: lat, longitude: lon)
             pin = MapPin(coordinate: c)
-            region = MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03))
+            moveID += 1; region = MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03))
             markPin(c)
             return
         }
@@ -180,7 +183,7 @@ struct MapPageView: View {
                 if let item = response?.mapItems.first {
                     let c = item.placemark.coordinate
                     pin = MapPin(coordinate: c)
-                    region = MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03))
+                    moveID += 1; region = MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03))
                     pinPlace = item.name ?? text; message = pinPlace + "\n" + String(format: "%.6f, %.6f", c.latitude, c.longitude)
                 } else {
                     message = zh ? "没找到" : "Not found"
@@ -5905,10 +5908,10 @@ struct CV7: View {
                     }.padding(2).background(Color.white.opacity(0.25)).clipShape(Capsule()).overlay(Capsule().stroke(LinearGradient(colors: [Color.white.opacity(0.85), Color(red: 0.75, green: 0.88, blue: 1.0).opacity(0.45), Color.white.opacity(0.65)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 3)) }
                 }
                 ZStack { HStack { VStack(alignment: .leading, spacing: 2) { Image(systemName: compass.weatherIcon).font(.system(size: 48)).foregroundColor(.white); Text(wt7).multilineTextAlignment(.leading).font(.system(size: 18, weight: .semibold)).foregroundColor(.white); Text(wd7).font(.system(size: 18, weight: .semibold)).foregroundColor(.white).multilineTextAlignment(.leading).fixedSize() }.frame(width: 110).offset(y: -140); Spacer(); VStack(spacing: 2) { ZStack { Circle().fill(Color.white.opacity(0.12)).frame(width: 72, height: 72); ForEach(0..<60, id: \.self) { i in Rectangle().fill(Color.white.opacity(0.8)).frame(width: 1, height: 8).offset(y: -42).rotationEffect(.degrees(Double(i) * 6)) }; Text(lang.lang == .zh ? "北" : "N").font(.system(size: 12)).foregroundColor(.white).offset(y: -58); Text(lang.lang == .zh ? "南" : "S").font(.system(size: 12)).foregroundColor(.white).offset(y: 58); Text(lang.lang == .zh ? "西" : "W").font(.system(size: 12)).foregroundColor(.white).offset(x: -58); Text(lang.lang == .zh ? "东" : "E").font(.system(size: 12)).foregroundColor(.white).offset(x: 58); ZStack { Capsule().fill(Color.white).frame(width: 3, height: 10).offset(y: -41); Circle().fill(Color.white).frame(width: 12, height: 12).offset(y: -48) }.rotationEffect(.degrees(compass.windDir)); ZStack { Capsule().fill(Color.white).frame(width: 3, height: 10).offset(y: 41); Image(systemName: "triangle.fill").font(.system(size: 14)).foregroundColor(.white).rotationEffect(.degrees(180)).offset(y: 48) }.rotationEffect(.degrees(compass.windDir)); VStack(spacing: 0) { Text("\(Int(compass.windSpeed.rounded()))").font(.system(size: 20, weight: .bold)).foregroundColor(.white); Text(lang.lang == .zh ? "公里/时" : "km/h").font(.system(size: 11)).foregroundColor(.white) } }.frame(width: 110, height: 110); Text(lang.lang == .zh ? "风 \(Int(compass.windSpeed.rounded()))公里/时\n阵风 \(Int(compass.windGust.rounded()))公里/时\n方向 \(Int(compass.windDir.rounded()))°" : "Wind \(Int(compass.windSpeed.rounded())) km/h\nGust \(Int(compass.windGust.rounded())) km/h\nDir \(Int(compass.windDir.rounded()))°").font(.system(size: 18, weight: .semibold)).foregroundColor(.white).multilineTextAlignment(.center).fixedSize().offset(y: 15) }.scaleEffect(0.8).frame(width: 110).offset(x: 100, y: -155); Spacer() }.frame(height: 12); EmptyView() }
-                if targetHeading != nil { Text(tt7(targetHeading!)).font(.system(size: 22, weight: .bold)).foregroundColor(abs(hd7) < 3 ? .green : .orange).frame(height: 28).offset(y: -22) }
+                if targetHeading != nil { Text(tt7(targetHeading!)).font(.system(size: 22, weight: .bold)).foregroundColor(abs(hd7) < 3 ? .green : .orange).frame(height: 28).offset(y: -36) }
                 HStack {
                     ZStack { VStack { Text(lang.lang == .zh ? "速度" : "Speed").font(.system(size: 20)).foregroundColor(.white); Text(mileSpeed ? "\(Int((compass.speedKmh * 0.621371).rounded())) mph" : "\(Int(compass.speedKmh.rounded())) km/h").font(.system(size: 32, weight: .bold)).foregroundColor(.white).lineLimit(1).minimumScaleFactor(0.6) }.frame(maxWidth: .infinity).offset(y: -6); HStack { Spacer(); HStack(spacing: 0) { Button { mileSpeed = false } label: { Text(lang.lang == .zh ? "公里" : "km").font(.system(size: 11, weight: .semibold)).foregroundColor(mileSpeed ? .white : .black).frame(width: 40, height: 22).background(mileSpeed ? Color.clear : Color.white).clipShape(Capsule()) }; Button { mileSpeed = true } label: { Text(lang.lang == .zh ? "英里" : "mi").font(.system(size: 11, weight: .semibold)).foregroundColor(mileSpeed ? .black : .white).frame(width: 40, height: 22).background(mileSpeed ? Color.white : Color.clear).clipShape(Capsule()) } }.padding(2).background(Color.white.opacity(0.25)).clipShape(Capsule()).overlay(Capsule().stroke(Color.white.opacity(0.7), lineWidth: 3)).offset(y: 22) } }
-                }.padding().liquidGlass(corner: 20).padding(.top, targetHeading != nil ? -28 : -20)
+                }.padding().liquidGlass(corner: 20).padding(.top, targetHeading != nil ? -42 : -34)
                 MetricTapBounce(shrink: 0.98) {
                 HStack {
                     VStack { Text(lang.lang == .zh ? "真北" : "True North").foregroundColor(.white); Text(compass.trueHeading >= 0 ? "\(Int(compass.trueHeading))°" : "—").bold().foregroundColor(.white) }.frame(maxWidth: .infinity)

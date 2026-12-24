@@ -5510,6 +5510,7 @@ final class CM7: NSObject, ObservableObject, CLLocationManagerDelegate { static 
         }
     }
     func pushIsland() {
+        if #available(iOS 16.2, *), Activity<CompassAttributes>.activities.isEmpty { lastIslandUpdate = Date.distantPast; lastIslandHeading = -999 }
         let now = Date(); let dh = abs(heading - lastIslandHeading); let wrapped = min(dh, 360 - dh)
         if now.timeIntervalSince(lastIslandUpdate) < 0.5 && wrapped < 1 { return }
         if now.timeIntervalSince(lastIslandUpdate) < 0.5 { return }

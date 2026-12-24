@@ -1,10 +1,10 @@
-# netcompass
+# Netcompass
 
 <p align="center">
   <img src="preview%20image/app-icon.png" width="320" alt="netcompass 预览图">
 </p>
 
-<h1 align="center">netcompass</h1>
+<h1 align="center">Netcompass</h1>
 
 ## 软件介绍/Description
 一款简洁的 iOS 网络测速工具，最高支持 10000 Mbps（10 Gbps）高速网络测试，支持下载、上传、延迟、抖动与丢包检测，带苹果风格指南针、牛眼/管状水平仪，可显示航向、日出日落、太阳当前位置、月出月落月相、黄金时刻、真北磁北磁偏角、海拔、气压、经纬度和位置，支持 IP 和手机号码归属地查询及离线查询，界面干净清爽，无多余干扰，支持在 iOS 15 及以上版本安装。

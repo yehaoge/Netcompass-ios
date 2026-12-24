@@ -13,7 +13,7 @@ A clean network speed test tool for iOS, supporting up to 10000 Mbps (10 Gbps). 
 ## 功能/Features
 - 下载速度测试：多线路并行下载，优先选择最快路线
 - 上传速度测试：多线路并行上传
-- 延迟、抖动、丢包测试：TCP 握手测延迟，50 次采样
+- 延迟、抖动、丢包测试：TCP 握手测延迟，100 次采样
 - 实时仪表盘：Mbps / MB/s 切换，启动默认 Mbps，刻度均匀分布，最大 10000 Mbps（MB/s 最大 1250）
 - 延迟测试自动切换 ms 刻度
 - 国内节点：
@@ -222,12 +222,16 @@ A clean network speed test tool for iOS, supporting up to 10000 Mbps (10 Gbps). 
 - 历史记录、趋势图、最高 / 最低 / 平均对比
 - 下载、上传结束时短暂停留显示最终结果
 - 首页 / 指南针 / 设置三个页面，钴蓝液态玻璃风格界面
-- 设置：语言切换（跟随系统 / 中文 / 英文）
+- 天气：温度、湿度、降水量、空气质量、紫外线、体感温度、风盘（风速、阵风、风向）
+- 地震预警与地震信息：倒计时、声音、震动、灵动岛和锁屏提示
+- GPS 速度：公里 / 英里切换
+- 灵动岛和锁屏实时活动：指南针、速度、海拔、气压、经纬度、位置、天气可显示
+- 设置：语言切换（跟随系统 / 中文 / 英文）、显示设置
 - 测速中可随时停止
 
 - Download speed test: multi-route parallel download, fastest route first
 - Upload speed test: multi-route parallel upload
-- Latency, jitter, packet loss: TCP handshake latency, 50 samples
+- Latency, jitter, packet loss: TCP handshake latency, 100 samples
 - Live gauge: Mbps / MB/s switch, Mbps by default, evenly spaced ticks, max 10000 Mbps (1250 MB/s)
 - Latency test auto-switches to ms ticks
   
@@ -249,195 +253,199 @@ A clean network speed test tool for iOS, supporting up to 10000 Mbps (10 Gbps). 
   - Korea: Seoul, Yongin
   - Singapore: Singapore
   - Australia: Sydney, Melbourne, Brisbane, Perth, Adelaide, Canberra, Hobart, Gold Coast, Newcastle, Geelong, Townsville, Sunshine Coast, Albany, Blacktown, Broome, Chatswood, East Burwood, Fairlight, Fyshwick, Geraldton, Kalgoorlie, Kilsyth, Kununurra, Launceston, Limestone Coast, Marion, Moorooka, Rockingham, Windsor
-  - USA: Los Angeles, Seattle, Denver, San Jose, Washington
-  - Canada: Toronto, Montreal, Calgary
-  - Germany: Frankfurt, Hamburg, Nuremberg
+  - USA: Los Angeles, Seattle, Denver, San Jose, Washington, New York, Chicago, Ashburn, Tampa, Indianapolis, Columbus, St. Louis, Albuquerque, Santa Clara, Pittsburgh, Sioux Falls, Fargo
+  - Canada: Toronto, Montreal, Vancouver, Calgary, Ottawa, Winnipeg, Quebec City, Regina, Saskatoon, St. John's, Charlottetown, Fredericton, Moncton, Kelowna, Kamloops, Nanaimo, Lethbridge, Red Deer, Iqaluit, Brandon
+  - Germany: Frankfurt, Berlin, Hamburg, Dusseldorf, Leipzig, Cologne, Aachen, Nuremberg
   - Netherlands: Amsterdam, Rotterdam, Eindhoven, Arnhem, Almere, Enschede, Amstelveen, Schiphol, Amersfoort, Breda, Den Haag, Dokkum, Dronten, Frysland, Groningen, Haarlem, Harderwijk, Heerlen, Hengelo, Hoorn, Meppel, Naaldwijk, Sint-Oedenrode, Veghel
-  - Sweden: Gothenburg, Malmo
-  - India: Bangalore, Mumbai
-  - Israel: Haifa
-  - Finland: Helsinki, Tampere
-  - Poland: Gdansk, Krakow
+  - Sweden: Stockholm, Gothenburg, Malmo, Gavle, Karlshamn, Kista, Umea, Vaxjo
+  - India: Mumbai, Bangalore, Delhi, Chennai, Pune, Hyderabad, Kolkata
+  - Israel: Tel Aviv, Jerusalem, Haifa, Petah Tikva, Rosh HaAyin, Ashkelon, Givat Shmuel, Arara
+  - Finland: Helsinki, Tampere, Espoo, Forssa, Jakobstad, Jyvaskyla, Kempele, Kokkola, Oulu, Salo, Veteli, Bennas
+  - Poland: Warsaw, Krakow, Gdansk
   - Italy: Milan, Rome, Turin, Naples, Padova, Verona, Bologna, Bari
-  - Turkey: Istanbul
-  - Spain: Madrid, Valencia
-  - UK: London, Edinburgh, Manchester, Liverpool
-  - Pakistan: Pakistan
-  - UAE: Dubai, Abu Dhabi
-  - Ukraine: Kyiv, Lviv, Odesa, Dnipro
-  - Russia: Moscow, Khabarovsk, Rostov-on-Don
-  - Switzerland: Zurich, Geneva
-  - Belgium: Brussels
-  - Brazil: Sao Paulo, Rio de Janeiro
-  - France: Paris, Lyon, Marseille
-  - Romania: Bucharest, Cluj, Timisoara
-  - Thailand: Bangkok, Chiang Mai, Phuket
-  - Vietnam: Hanoi, Ho Chi Minh City
-  - South Africa: Johannesburg, Cape Town, Durban
-  - Armenia: Yerevan
-  - Colombia: Bogota, Medellin, Cali
+  - Turkey: Istanbul, Ankara, Izmir, Bursa, Antalya, Konya
+  - Spain: Madrid, Barcelona, Valencia, Bilbao
+  - UK: London, Manchester, Edinburgh, Birmingham, Glasgow, Bracknell
+  - Pakistan: Lahore, Karachi, Faisalabad, Islamabad, Multan, Rawalpindi, Gujranwala, Jhelum
+  - UAE: Dubai, Abu Dhabi, Sharjah, Ajman, Al Ain, Fujairah
+  - Ukraine: Kyiv, Lviv, Dnipro, Odesa, Kharkiv, Poltava, Ivano-Frankivsk
+  - Russia: Moscow, Khabarovsk, Rostov-on-Don, Izhevsk, Kemerovo, Mezhdurechensk, Taganrog
+  - Switzerland: Zurich, Lausanne, Geneva, Basel, Bellinzona, Buchs, Chiasso
+  - Belgium: Brussels, Antwerp, Ghent, Dendermonde, Mechelen, Zaventem
+  - Brazil: Sao Paulo, Rio de Janeiro, Brasilia, Fortaleza
+  - France: Paris, Lyon, Marseille, Lille, Grenoble, Amiens
+  - Romania: Bucharest, Cluj, Timisoara, Bacau, Botosani, Brasov, Constanta, Iasi, Oradea
+  - Thailand: Bangkok, Chiang Mai, Phuket, Ayutthaya, Chiang Rai, Khon Kaen, Nakhon Pathom, Chon Buri, Songkhla, Pattaya
+  - Vietnam: Hanoi, Ho Chi Minh City, Da Nang
+  - South Africa: Johannesburg, Cape Town, Durban, Bloemfontein, Brits, Port Elizabeth, Pretoria
+  - Armenia: Yerevan, Abovyan, Aparan, Armavir, Artik, Nor Hachn, Sevan
+  - Colombia: Bogota, Medellin, Cali, Barranquilla, Cartagena, Cucuta, Santa Marta
   - Turkmenistan: Ashgabat
-  - Philippines: Manila
-  - Afghanistan: Kabul
+  - Philippines: Manila, Cebu, Makati, Quezon City, Pasig, Cagayan de Oro
+  - Afghanistan: Kabul, Herat, Jalalabad, Kandahar, Mazar-i-Sharif
   - Oman: Muscat
-  - Azerbaijan: Baku
-  - Bahrain: Manama
-  - Bhutan: Thimphu
+  - Azerbaijan: Baku, Agjabadi, Ganja, Quba, Sumqayit
+  - Bahrain: Manama, Jasra, Budaiya, Tubli
+  - Bhutan: Thimphu, Gelephu, Paro, Punakha
   - Timor-Leste: Dili
   - Georgia: Tbilisi
-  - Kazakhstan: Almaty, Astana, Karaganda
+  - Kazakhstan: Almaty, Astana, Karaganda, Aktobe, Atyrau, Ust-Kamenogorsk, Aktau, Kostanay, Shymkent
   - Kyrgyzstan: Bishkek
   - Cambodia: Phnom Penh
-  - Qatar: Doha
-  - Kuwait: Kuwait City
-  - Laos: Vientiane, Savannakhet
-  - Lebanon: Beirut
+  - Qatar: Doha, Al Rayyan, Lusail
+  - Kuwait: Kuwait City, Al Ahmadi, Bayan, Farwaniya
+  - Laos: Vientiane, Savannakhet, Muang Xay
+  - Lebanon: Beirut, Tripoli, Sidon, Zahle, Jounieh
   - Maldives: Male
-  - Malaysia: Kuala Lumpur
+  - Malaysia: Kuala Lumpur, Johor Bahru, Penang, Kota Kinabalu, Bintulu, Iskandar Puteri
   - Mongolia: Ulaanbaatar
-  - Bangladesh: Dhaka
-  - Myanmar: Yangon
-  - Nepal: Kathmandu
-  - Saudi Arabia: Riyadh
-  - Sri Lanka: Colombo
+  - Bangladesh: Dhaka, Gazipur, Chattogram, Khulna, Mymensingh, Barisal
+  - Myanmar: Yangon, Mandalay, Naypyidaw, Tachileik
+  - Nepal: Kathmandu, Pokhara, Butwal, Chitwan, Hetauda, Janakpur
+  - Saudi Arabia: Riyadh, Jeddah, Dammam, Abha, Al Hofuf
+  - Sri Lanka: Colombo, Anuradhapura, Homagama, Weliveriya
   - Tajikistan: Dushanbe
-  - Brunei: Bandar Seri Begawan
-  - Uzbekistan: Tashkent
-  - Syria: Damascus
+  - Brunei: Bandar Seri Begawan, Kuala Belait, Tutong, Temburong
+  - Uzbekistan: Tashkent, Samarkand
+  - Syria: Damascus, Aleppo, Hasakah, Qamishli, Al-Bab
   - Yemen: Sanaa
-  - Iraq: Baghdad, Erbil
-  - Iran: Tehran, Mashhad, Ahvaz
-  - Indonesia: Jakarta
-  - Jordan: Amman
-  - Cyprus: Nicosia
-  - Albania: Tirana
+  - Iraq: Baghdad, Erbil, Basra, Baqubah, Amarah
+  - Iran: Tehran, Mashhad, Ahvaz, Isfahan, Shiraz, Tabriz, Karaj
+  - Indonesia: Jakarta, Surabaya, Yogyakarta, Tangerang
+  - Jordan: Amman, Aqaba, Zarqa
+  - Cyprus: Nicosia, Limassol, Larnaca, Paralimni
+  - Albania: Tirana, Durres, Shkoder, Vlore, Lezhe
   - Andorra: Andorra la Vella
-  - Austria: Vienna
-  - Belarus: Minsk
-  - Bulgaria: Sofia
-  - North Macedonia: Skopje
-  - Iceland: Reykjavik
-  - Bosnia and Herzegovina: Sarajevo, Banja Luka
-  - Denmark: Copenhagen
+  - Austria: Vienna, Graz, Innsbruck, Linz, Klagenfurt, Wels
+  - Belarus: Minsk, Brest, Gomel, Grodno, Mogilev, Pinsk
+  - Bulgaria: Sofia, Burgas
+  - North Macedonia: Skopje, Bitola, Gevgelija, Gostivar, Veles
+  - Iceland: Reykjavik, Egilsstadir, Isafjordur, Reykjanesbaer
+  - Bosnia and Herzegovina: Sarajevo, Banja Luka, Tuzla, Gracanica, Kalesija
+  - Denmark: Aalborg, Copenhagen, Kolding, Skanderborg, Tranbjerg
   - Montenegro: Podgorica
-  - Czechia: Prague
-  - Croatia: Zagreb
-  - Latvia: Riga
-  - Lithuania: Vilnius
-  - Liechtenstein: Vaduz
-  - Luxembourg: Luxembourg City
-  - Malta: Valletta
-  - Moldova: Chisinau
-  - Norway: Oslo
-  - Portugal: Lisbon
-  - Serbia: Belgrade
-  - Slovakia: Bratislava
-  - Slovenia: Ljubljana
-  - Greece: Athens
-  - Hungary: Budapest
-  - Estonia: Tallinn
-  - Ireland: Dublin
-  - Algeria: Algiers, Annaba
-  - Egypt: Cairo
+  - Czechia: Prague, Ostrava, Plzen, Hradec Kralove, Ceske Budejovice
+  - Croatia: Zagreb, Pula, Rijeka, Vinkovci
+  - Latvia: Riga, Liepaja, Ludza, Rezekne
+  - Lithuania: Vilnius, Kaunas, Klaipeda, Panevezys, Siauliai, Mazeikiai
+  - Liechtenstein: Vaduz, Bendern, Triesen
+  - Luxembourg: Bertrange, Luxembourg City, Bettembourg, Contern
+  - Malta: Mosta, Birkirkara, Madliena, Santa Venera, Zejtun
+  - Moldova: Chisinau, Drochia, Ialoveni, Tiraspol
+  - Norway: Oslo, Bergen, Trondheim, Stavanger, Bodo, Alesund
+  - Portugal: Lisbon, Porto, Coimbra, Funchal, Ponta Delgada
+  - Serbia: Belgrade, Novi Sad, Nis, Novi Pazar, Kladovo
+  - Slovakia: Bratislava, Kosice, Banska Bystrica, Zilina, Presov, Nitra
+  - Slovenia: Ljubljana, Maribor, Domzale, Izola
+  - Greece: Athens, Thessaloniki, Heraklion, Larissa, Lamia, Piraeus, Serres, Igoumenitsa, Argalasti
+  - Hungary: Budapest, Debrecen, Gyor, Pecs, Szeged, Nyiregyhaza
+  - Estonia: Tallinn, Narva
+  - Ireland: Dublin, Cork, Limerick
+  - Algeria: Algiers, Annaba, Oran, Constantine, Setif, Batna
+  - Egypt: Cairo, Alexandria, Mansoura, Suez, Aswan
   - Ethiopia: Addis Ababa
-  - Angola: Luanda
+  - Angola: Luanda, Lubango
   - Benin: Cotonou
   - Botswana: Gaborone
-  - Burkina Faso: Ouagadougou
+  - Burkina Faso: Ouagadougou, Bobo-Dioulasso
   - Burundi: Bujumbura
   - Equatorial Guinea: Malabo
   - Togo: Lome
-  - Gambia: Banjul
-  - DR Congo: Kinshasa
+  - Gambia: Banjul, Serekunda
+  - DR Congo: Kinshasa, Lubumbashi, Goma
   - Ghana: Accra
-  - Gabon: Libreville
+  - Gabon: Port-Gentil, Libreville, Lambarene
   - Djibouti: Djibouti City
   - Guinea: Conakry
-  - Zimbabwe: Harare
-  - Cameroon: Yaounde, Douala
+  - Zimbabwe: Harare, Bulawayo
+  - Cameroon: Douala, Mban, Yaounde
   - Comoros: Moroni
-  - Cote d'Ivoire: Abidjan
-  - Kenya: Nairobi
+  - Cote d'Ivoire: Abidjan, Bassam
+  - Kenya: Nairobi, Mombasa, Kiambu, Malindi, Nanyuki
   - Lesotho: Maseru
   - Liberia: Monrovia
-  - Libya: Tripoli
+  - Libya: Tripoli, Benghazi, Misrata, Zawiya, Derna
   - Rwanda: Kigali
   - Madagascar: Antananarivo
   - Malawi: Blantyre, Lilongwe
   - Mali: Bamako
-  - Mauritius: Port Louis
-  - Mauritania: Nouakchott
-  - Morocco: Casablanca
-  - Mozambique: Maputo
+  - Mauritius: Port Louis, Quatre Bornes, Floreal, Arsenal, Rodrigues, Rose Hill
+  - Mauritania: Nouakchott, Nouadhibou
+  - Morocco: Casablanca, Rabat, Marrakesh, Fes
+  - Mozambique: Maputo, Matola, Nampula
   - Namibia: Windhoek
   - Niger: Niamey
-  - Nigeria: Lagos, Abuja
+  - Nigeria: Lagos, Abuja, Ibadan, Kano, Port Harcourt, Uyo
   - Sierra Leone: Freetown
-  - Senegal: Dakar
+  - Senegal: Dakar, Diamniadio, Rufisque, Thies
   - Seychelles: Victoria
   - Sao Tome and Principe: Sao Tome
   - Eswatini: Mbabane
-  - Somalia: Mogadishu, Hargeisa
-  - Tanzania: Dar es Salaam
-  - Tunisia: Tunis
+  - Somalia: Mogadishu, Hargeisa, Bosaso, Garowe
+  - Tanzania: Dar es Salaam, Arusha
+  - Tunisia: Tunis, Sousse
   - Uganda: Kampala
   - Chad: N'Djamena
   - Central African Republic: Bangui
   - Antigua and Barbuda: St. John's
   - Barbados: Bridgetown
   - Bahamas: Nassau
-  - Panama: Panama City
-  - Belize: Belize City, Belmopan
-  - Dominican Republic: Santo Domingo
+  - Panama: Panama City, Colon, Las Tablas
+  - Belize: Belize City, Belmopan, Orange Walk, San Pedro
+  - Dominican Republic: Santo Domingo, Santiago, La Romana, Puerto Plata, Punta Cana
   - Dominica: Roseau
   - Grenada: St. George's
-  - Costa Rica: San Jose
-  - Haiti: Port-au-Prince
-  - Honduras: Tegucigalpa
-  - Mexico: Mexico City
+  - Costa Rica: Cartago, Ciudad Quesada, Escazu, Santa Cruz, Salcero, Perez Zeledon
+  - Haiti: Port-au-Prince, Petion-Ville
+  - Honduras: Azacualpa, Choloma, Villanueva, La Ceiba, Roatan, El Progreso
+  - Mexico: Mexico City, Acapulco, Culiacan, Leon
   - Nicaragua: Managua
-  - El Salvador: San Salvador
+  - El Salvador: San Salvador, San Miguel, Apopa, Antiguo Cuscatlan
   - Saint Kitts and Nevis: Basseterre
-  - Saint Lucia: Castries
-  - Saint Vincent and the Grenadines: Kingston
-  - Trinidad and Tobago: Port of Spain
-  - Guatemala: Guatemala City
-  - Jamaica: Kingston
+  - Saint Lucia: Gros Islet, Marisule
+  - Saint Vincent and the Grenadines: Kingstown
+  - Trinidad and Tobago: Chaguanas, Port of Spain, Arima, Princes Town
+  - Guatemala: Guatemala City, Chimaltenango, Quetzaltenango, Huehuetenango, San Marcos
+  - Jamaica: Kingston, Montego Bay, St. Catherine
   - Monaco: Monaco
   - Sudan: Khartoum
   - South Sudan: Juba
   - Zambia: Lusaka
   - Cape Verde: Praia
-  - Argentina: Cordoba, Rosario
-  - Paraguay: Asuncion
-  - Peru: Lima
-  - Bolivia: La Paz, Santa Cruz
-  - Ecuador: Guayaquil, Duran
+  - Argentina: Cordoba, Rosario, Mendoza, Salta, Bahia Blanca
+  - Paraguay: Asuncion, Fernando de la Mora, Hernandarias, Santa Rita
+  - Peru: Lima, Piura, Iquitos, Puno
+  - Bolivia: La Paz, Santa Cruz, Cochabamba, Camiri, El Alto
+  - Ecuador: Guayaquil, Duran, Ambato, Manta, Santo Domingo
   - Guyana: Georgetown
-  - Suriname: Paramaribo
-  - Venezuela: Maracay, Barquisimeto
-  - Uruguay: Montevideo
-  - Chile: Concepcion, Santiago
-  - Papua New Guinea: Port Moresby
-  - Fiji: Suva
-  - Kiribati: Tarawa
+  - Suriname: Paramaribo, Balona, Latour
+  - Venezuela: Caracas, Valencia, Maracaibo, Maracay, Barquisimeto, Maturin, Valera, Barcelona, Merida, Puerto Ordaz and all other regions
+  - Uruguay: Montevideo, Rivera
+  - Chile: Santiago, Concepcion, Antofagasta, Arica, Iquique, La Serena, Valparaiso, Vina del Mar, Rancagua, Talca, Chillan, Temuco, Valdivia, Osorno, Puerto Montt, Punta Arenas and all other regions
+  - Papua New Guinea: Port Moresby, Lae
+  - Fiji: Suva, Lautoka, Nasinu, Savusavu
+  - Kiribati: Bairiki, Betio
   - Marshall Islands: Majuro
-  - Micronesia: Palikir, Yap
-  - Nauru: Yaren
+  - Micronesia: Pohnpei, Yap
+  - Nauru: Aiwo, Boe
   - Palau: Koror
   - Samoa: Apia
   - Solomon Islands: Honiara
   - Tonga: Nuku'alofa
   - Tuvalu: Funafuti
   - Vanuatu: Port Vila
-  - New Zealand: Auckland
+  - New Zealand: Auckland, Wellington, Christchurch, Dunedin, Grafton, Hamilton, Napier, New Plymouth, Palmerston North, Tauranga, Whangarei
   - Network info: connection type, cellular radio, local IP, subnet mask, public IPv4 / IPv6, exit node, IP location, ISP
   - Compass: Apple-style dial, sixteen-point direction, target-direction lock, bullseye/tube level, sunrise/sunset direction and times, current sun position, moonrise/moonset and phase, golden hour, true/magnetic north and declination, altitude, pressure, location accuracy, GPS coordinates, place (online first, offline available), tap to copy coordinates and place
   - IP and phone number lookup, international numbers recognized, offline China IP and phone lookup
   - History, trend chart, max / min / average comparison
   - Download/upload briefly hold the final result at the end
   - Home / Compass / Settings tabs with a cobalt liquid-glass style interface
-  - Settings: language (System / Chinese / English)
+  - Weather: temperature, humidity, precipitation, air quality, UV, feels-like, wind dial (speed, gust, direction)
+  - Earthquake alerts and information: countdown, sound, vibration, Dynamic Island and Lock Screen alerts
+  - GPS speed: km/h / mph switch
+  - Dynamic Island and Lock Screen Live Activity: compass, speed, altitude, pressure, coordinates, place and weather
+  - Settings: language (System / Chinese / English), display settings
   - Stop anytime during test
 
 ## 安装/Install

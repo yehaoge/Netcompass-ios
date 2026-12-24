@@ -452,3 +452,9 @@ Netcompass 是第三方网络测速与指南针工具，本身不提供网络服
 源代码使用 GPL-3.0 许可证开源，修改后发布必须公开源代码。节点、IP 查询与天气等接口数据经加密保护，不随仓库公开。
 
 使用本软件产生的流量费用、数据损失或其他后果，由使用者自行承担，开发者不承担责任。请遵守当地法律法规，禁止违规使用。如节点链接涉及侵权，请联系作者，核实后及时删除。
+
+Netcompass is a third-party network speed test and compass tool and does not itself provide network services. Test nodes come from public third-party sources; node availability and test accuracy are not guaranteed. Weather, earthquake and other data come from third-party public APIs and are for reference only.
+
+The source code is open source under the GPL-3.0 license; modified versions must be released with source code. Node, IP lookup, weather and other API data are encrypted and are not published with this repository.
+
+Any data charges, data loss or other consequences arising from use of this software are borne by the user; the developer accepts no liability. Please comply with local laws and regulations; unlawful use is prohibited. If any node link infringes your rights, please contact the author and it will be removed promptly after verification.

@@ -980,7 +980,7 @@ struct MapPageView: View {
                                         Text(zh ? "暂无记录" : "No history").foregroundColor(.gray)
                                     } else {
                                         VStack(spacing: 0) {
-                                            ForEach(searchHistory, id: \.self) { item in
+                                            ForEach(Array(searchHistory.enumerated()), id: \.offset) { _, item in
                                                 HStack(spacing: 12) {
                                                     Image(systemName: "magnifyingglass").foregroundColor(.gray).frame(width: 34, height: 34).background(Circle().fill(Color.gray.opacity(0.12)))
                                                     Button { query = item; searchFocused = false; sheetLevel = 1; search() } label: { Text(item).font(.headline).foregroundColor(.primary); Spacer() }
@@ -1079,7 +1079,7 @@ struct MapPageView: View {
                                             }
                                             .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in schoolPlace = ""; UserDefaults.standard.removeObject(forKey: "mapSchoolPlace") })
                                         }
-                                        ForEach(pinnedPlaces, id: \.self) { item in
+                                        ForEach(Array(pinnedPlaces.enumerated()), id: \.offset) { _, item in
                                             Button { tapPinnedPlace(item) } label: {
                                                 VStack(spacing: 8) {
                                                     Image(systemName: "mappin.circle.fill").font(.system(size: 42)).foregroundColor(.red).frame(width: 82, height: 82).background(Circle().fill(Color.red.opacity(0.12)))
@@ -1157,7 +1157,7 @@ struct MapPageView: View {
                                         Text(zh ? "暂无记录，搜索后会显示在这里" : "No history yet").foregroundColor(.gray)
                                     } else {
                                         VStack(spacing: 0) {
-                                            ForEach(Array(searchHistory.prefix(sheetLevel == 2 ? 6 : 3)), id: \.self) { item in
+                                            ForEach(Array(searchHistory.prefix(sheetLevel == 2 ? 6 : 3).enumerated()), id: \.offset) { _, item in
                                                 HStack(spacing: 12) {
                                                     Image(systemName: "mappin.circle.fill").font(.system(size: 32)).foregroundColor(.red)
                                                     Button { query = item; search() } label: { Text(item).font(.headline).foregroundColor(.primary); Spacer() }
@@ -1186,7 +1186,7 @@ struct MapPageView: View {
                                         }
                                         if !favorites.isEmpty {
                                             VStack(spacing: 0) {
-                                                ForEach(favorites, id: \.self) { item in
+                                                ForEach(Array(favorites.enumerated()), id: \.offset) { _, item in
                                                     HStack(spacing: 12) {
                                                         Button { query = item; sheetLevel = 1; search() } label: {
                                                             HStack(spacing: 12) { Image(systemName: "star.circle.fill").font(.system(size: 30)).foregroundColor(.orange); Text(item).font(.headline).foregroundColor(.primary); Spacer() }
@@ -2365,12 +2365,7 @@ struct MapPageView: View {
                 .padding(16).frame(width: 168, height: 205, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 26).fill(bg))
             }
-            Menu {
-                Button { message = guideDisplayName(key) + "\n" + guidePlaces(key).map { savedPlaceName($0) }.joined(separator: "\n"); showShare = true } label: { Label(zh ? "共享" : "Share", systemImage: "square.and.arrow.up") }
-                if key.hasPrefix("custom:"), let i = Int(key.dropFirst(7)) {
-                    Button(role: .destructive) { deleteGuideIndex = i; showDeleteGuide = true } label: { Label(zh ? "删除" : "Delete", systemImage: "trash") }
-                }
-            } label: { Image(systemName: "ellipsis").font(.caption.bold()).foregroundColor(.white).frame(width: 30, height: 30).background(Circle().fill(Color.gray.opacity(0.75))) }
+            Button { message = guideDisplayName(key) + "\n" + guidePlaces(key).map { savedPlaceName($0) }.joined(separator: "\n"); showShare = true } label: { Image(systemName: "ellipsis").font(.caption.bold()).foregroundColor(.white).frame(width: 30, height: 30).background(Circle().fill(Color.gray.opacity(0.75))) }
             .padding(10)
         }
     }
@@ -8346,7 +8341,7 @@ struct CV7: View {
                         Toggle("", isOn: Binding(get: { quakeAlert }, set: { value in if value { quakeAlert = true } else { showQuakeOffWarning = true } })).labelsHidden().tint(.red).scaleEffect(1.0)
                     }
                     HStack(spacing: 6) {
-                        Button(lang.lang == .zh ? "模拟" : "Test") { quakeCountdown = 20; UserDefaults.standard.set("四川雅安 5.3级 距你320公里", forKey: "quake.island"); UserDefaults.standard.set(20, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + 20, forKey: "quake.end"); UserDefaults.standard.removeObject(forKey: "quake.alerted"); showQuakeAlert = true; CM7.shared.pushIsland(force: true); MapNavigationManager.shared.stopSpeakingForQuake(); for i in 1...20 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i)) { guard showQuakeAlert else { return }; quakeCountdown = 20 - i; UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play(); CM7.shared.pushIsland(force: true) } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error) } }; quakeAlertText = "四川雅安 5.3级 距你320公里 \(quakeCountdown)秒后到达 请远离玻璃和高处物品" }.font(.system(size: 15, weight: .semibold)).foregroundColor(.yellow).offset(x: -6)
+                        Button(lang.lang == .zh ? "模拟" : "Test") { quakeCountdown = 20; UserDefaults.standard.set("四川雅安 5.3级 距你320公里", forKey: "quake.island"); UserDefaults.standard.set(20, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + 20, forKey: "quake.end"); UserDefaults.standard.removeObject(forKey: "quake.alerted"); showQuakeAlert = true; CM7.shared.pushIsland(force: true); MapNavigationManager.shared.stopSpeakingForQuake(); for i in 1...20 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i)) { guard showQuakeAlert else { return }; quakeCountdown = 20 - i; UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play(); CM7.shared.pushIsland(force: true) } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlaySystemSound(4095); AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error); UIImpactFeedbackGenerator(style: .heavy).impactOccurred() } }; quakeAlertText = "四川雅安 5.3级 距你320公里 \(quakeCountdown)秒后到达 请远离玻璃和高处物品" }.font(.system(size: 15, weight: .semibold)).foregroundColor(.yellow).offset(x: -6)
                         Button { showQuakes = true; fq7() } label: {
                             HStack(spacing: 8) {
                                 Text(lang.lang == .zh ? "地震信息" : "Quakes").font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
@@ -8368,7 +8363,7 @@ struct CV7: View {
                     }
                 }
                 .padding(.horizontal, 6).padding(.vertical, 8)
-                .frame(width: UIScreen.main.bounds.width < UIScreen.main.bounds.height ? 196 : 214)
+                .frame(width: UIScreen.main.bounds.width < UIScreen.main.bounds.height ? 164 : 214)
                 .background(RoundedRectangle(cornerRadius: 22).fill(LinearGradient(colors: [Color(red: 0.85, green: 0.08, blue: 0.10), Color(red: 0.45, green: 0.02, blue: 0.05)], startPoint: .top, endPoint: .bottom)))
                 .overlay(RoundedRectangle(cornerRadius: 22).stroke(Color.white.opacity(0.45), lineWidth: 1))
                 }

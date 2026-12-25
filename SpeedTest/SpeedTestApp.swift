@@ -859,8 +859,6 @@ struct MapPageView: View {
                     .gesture(DragGesture(minimumDistance: 4)
                         .onChanged { value in
                             if mapLandscape { return }
-                            if sheetDragHeight == nil { sheetDragStartHeight = searchFocused ? 600 : [104, 450, 700][sheetLevel] }
-                            sheetDragHeight = min(720, max(104, sheetDragStartHeight - value.translation.height))
                         }
                         .onEnded { value in
                             if mapLandscape {
@@ -870,7 +868,8 @@ struct MapPageView: View {
                                 }
                                 return
                             }
-                            let predicted = min(720, max(104, sheetDragStartHeight - value.predictedEndTranslation.height))
+                            let startH: CGFloat = searchFocused ? 600 : [104, 450, 700][min(2, max(0, sheetLevel))]
+                            let predicted = min(720, max(104, startH - value.predictedEndTranslation.height))
                             let heights: [CGFloat] = [104, 450, 700]
                             var nearest = 0
                             for i in heights.indices where abs(heights[i] - predicted) < abs(heights[nearest] - predicted) { nearest = i }
@@ -1043,7 +1042,7 @@ struct MapPageView: View {
                                         }
                                         .padding(16)
                                         .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.92)))
-                                    HStack { Text(zh ? "出行记录" : "Trip records").font(.title3.bold()); Spacer(); if !tripPreview.isEmpty { Button(zh ? "关闭预览" : "Close preview") { tripPreview = [] }.foregroundColor(.blue) }; if !tripRecords.isEmpty { Button(zh ? "清除出行记录" : "Clear trips") { tripRecords = []; tripPreview = []; UserDefaults.standard.removeObject(forKey: "mapTripRecords") }.foregroundColor(.red) } }.onAppear { tripRecords = UserDefaults.standard.stringArray(forKey: "mapTripRecords") ?? [] }
+                                    HStack { Text(zh ? "出行记录" : "Trip records").font(.title3.bold()); Spacer(); if !tripPreview.isEmpty { Button(zh ? "关闭预览" : "Close preview") { tripPreview = [] }.foregroundColor(.blue) }; if !tripRecords.isEmpty { Button(zh ? "清除出行记录" : "Clear trips") { tripRecords = []; tripPreview = []; UserDefaults.standard.removeObject(forKey: "mapTripRecords") }.foregroundColor(.red) } }.onAppear { let saved = UserDefaults.standard.stringArray(forKey: "mapTripRecords") ?? []; if saved != tripRecords { tripRecords = saved } }
                                     if tripRecords.isEmpty {
                                         Text(zh ? "导航结束后，走过的路线会自动记在这里" : "After navigation, your trip route is saved here").foregroundColor(.gray)
                                     } else {
@@ -8042,7 +8041,7 @@ final class CM7: NSObject, ObservableObject, CLLocationManagerDelegate { static 
         if #available(iOS 16.2, *) {
             let dirs = ["北","北偏东","东北","东偏北","东","东偏南","东南","南偏东","南","南偏西","西南","西偏南","西","西偏北","西北","北偏西"]
             let idx = Int((heading + 45.0 / 4.0) / (45.0 / 2.0)) % 16
-            let state = CompassAttributes.ContentState(heading: heading, direction: dirs[idx], level: "", tilt: UserDefaults.standard.bool(forKey: "compass.tubeLevel") ? tv7 : tiltAngle, altitude: UserDefaults.standard.object(forKey: "feature.islandAltitude") != nil && !UserDefaults.standard.bool(forKey: "feature.islandAltitude") ? -99999 : altitude, pressure: UserDefaults.standard.object(forKey: "feature.islandPressure") != nil && !UserDefaults.standard.bool(forKey: "feature.islandPressure") ? -1 : pressure, place: (UserDefaults.standard.object(forKey: "feature.lockPlace") == nil || UserDefaults.standard.bool(forKey: "feature.lockPlace")) ? (place == "—" ? "" : place) : "", latitude: UserDefaults.standard.bool(forKey: "feature.lockCoords") ? latitude : 0, longitude: UserDefaults.standard.bool(forKey: "feature.lockCoords") ? longitude : 0, tiltX: tiltX, tiltY: tiltY, speed: UserDefaults.standard.integer(forKey: "feature.smallMode") == 0 ? -speedKmh - 1 : speedKmh, bigSpeed: UserDefaults.standard.object(forKey: "feature.islandSpeed") == nil || UserDefaults.standard.bool(forKey: "feature.islandSpeed") ? speedKmh : -1, smallMode: UserDefaults.standard.object(forKey: "feature.smallMode") == nil ? 0 : UserDefaults.standard.integer(forKey: "feature.smallMode"), weather: weatherText, weatherIcon: weatherIcon, aqi: aqi, humidity: humidity, windDir: windDir, windText: weatherDetail.split(separator: "\n").count > 1 ? String(weatherDetail.split(separator: "\n")[1]) : "", feelsLike: feelsLike, quake: UserDefaults.standard.string(forKey: "quake.island") ?? "", quakeCountdown: max(0, Int((UserDefaults.standard.double(forKey: "quake.end") - Date().timeIntervalSince1970).rounded())), quakeEnd: UserDefaults.standard.double(forKey: "quake.end"), islandLevel: UserDefaults.standard.bool(forKey: "feature.islandLevel"), lockCompass: UserDefaults.standard.object(forKey: "feature.lockCompass") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockCompass"), lockLevel: false, lockSpeed: UserDefaults.standard.object(forKey: "feature.lockSpeed") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockSpeed"), lockAltitude: UserDefaults.standard.object(forKey: "feature.lockAltitude") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockAltitude"), lockPressure: UserDefaults.standard.object(forKey: "feature.lockPressure") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockPressure"), lockCoords: UserDefaults.standard.object(forKey: "feature.lockCoords") == nil ? false : UserDefaults.standard.bool(forKey: "feature.lockCoords"), lockPlace: UserDefaults.standard.object(forKey: "feature.lockPlace") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockPlace"), lockWeather: UserDefaults.standard.object(forKey: "feature.lockWeather") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockWeather"), navActive: MapNavigationManager.shared.navigating || MapNavigationManager.shared.arrived, navInstruction: MapNavigationManager.shared.instruction, navTurnDistance: MapNavigationManager.shared.islandTurnText, navRemaining: MapNavigationManager.shared.islandRemainingText, navArrival: MapNavigationManager.shared.islandArrivalText, navDestination: MapNavigationManager.shared.destinationName, navSpeed: MapNavigationManager.shared.currentSpeedKmh, navIcon: MapNavigationManager.shared.islandIcon)
+            let state = CompassAttributes.ContentState(heading: heading, direction: dirs[idx], level: "", tilt: UserDefaults.standard.bool(forKey: "compass.tubeLevel") ? tv7 : tiltAngle, altitude: UserDefaults.standard.object(forKey: "feature.islandAltitude") != nil && !UserDefaults.standard.bool(forKey: "feature.islandAltitude") ? -99999 : altitude, pressure: UserDefaults.standard.object(forKey: "feature.islandPressure") != nil && !UserDefaults.standard.bool(forKey: "feature.islandPressure") ? -1 : pressure, place: (UserDefaults.standard.object(forKey: "feature.lockPlace") == nil || UserDefaults.standard.bool(forKey: "feature.lockPlace")) ? (place == "—" ? "" : place) : "", latitude: UserDefaults.standard.bool(forKey: "feature.lockCoords") ? gcj02Coordinate(CLLocationCoordinate2D(latitude: latitude, longitude: longitude)).latitude : 0, longitude: UserDefaults.standard.bool(forKey: "feature.lockCoords") ? gcj02Coordinate(CLLocationCoordinate2D(latitude: latitude, longitude: longitude)).longitude : 0, tiltX: tiltX, tiltY: tiltY, speed: UserDefaults.standard.integer(forKey: "feature.smallMode") == 0 ? -speedKmh - 1 : speedKmh, bigSpeed: UserDefaults.standard.object(forKey: "feature.islandSpeed") == nil || UserDefaults.standard.bool(forKey: "feature.islandSpeed") ? speedKmh : -1, smallMode: UserDefaults.standard.object(forKey: "feature.smallMode") == nil ? 0 : UserDefaults.standard.integer(forKey: "feature.smallMode"), weather: weatherText, weatherIcon: weatherIcon, aqi: aqi, humidity: humidity, windDir: windDir, windText: weatherDetail.split(separator: "\n").count > 1 ? String(weatherDetail.split(separator: "\n")[1]) : "", feelsLike: feelsLike, quake: UserDefaults.standard.string(forKey: "quake.island") ?? "", quakeCountdown: max(0, Int((UserDefaults.standard.double(forKey: "quake.end") - Date().timeIntervalSince1970).rounded())), quakeEnd: UserDefaults.standard.double(forKey: "quake.end"), islandLevel: UserDefaults.standard.bool(forKey: "feature.islandLevel"), lockCompass: UserDefaults.standard.object(forKey: "feature.lockCompass") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockCompass"), lockLevel: false, lockSpeed: UserDefaults.standard.object(forKey: "feature.lockSpeed") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockSpeed"), lockAltitude: UserDefaults.standard.object(forKey: "feature.lockAltitude") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockAltitude"), lockPressure: UserDefaults.standard.object(forKey: "feature.lockPressure") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockPressure"), lockCoords: UserDefaults.standard.object(forKey: "feature.lockCoords") == nil ? false : UserDefaults.standard.bool(forKey: "feature.lockCoords"), lockPlace: UserDefaults.standard.object(forKey: "feature.lockPlace") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockPlace"), lockWeather: UserDefaults.standard.object(forKey: "feature.lockWeather") == nil ? true : UserDefaults.standard.bool(forKey: "feature.lockWeather"), navActive: MapNavigationManager.shared.navigating || MapNavigationManager.shared.arrived, navInstruction: MapNavigationManager.shared.instruction, navTurnDistance: MapNavigationManager.shared.islandTurnText, navRemaining: MapNavigationManager.shared.islandRemainingText, navArrival: MapNavigationManager.shared.islandArrivalText, navDestination: MapNavigationManager.shared.destinationName, navSpeed: MapNavigationManager.shared.currentSpeedKmh, navIcon: MapNavigationManager.shared.islandIcon)
             Task { for extra in Activity<CompassAttributes>.activities.dropFirst() { await extra.end(nil, dismissalPolicy: .immediate) }; if Activity<CompassAttributes>.activities.isEmpty, UserDefaults.standard.bool(forKey: "feature.lockScreen") { _ = try? Activity<CompassAttributes>.request(attributes: CompassAttributes(), content: .init(state: state, staleDate: Date().addingTimeInterval(3600))) }; for a in Activity<CompassAttributes>.activities { await a.update(.init(state: state, staleDate: Date().addingTimeInterval(3600)), alertConfiguration: (!state.quake.isEmpty && UserDefaults.standard.string(forKey: "quake.alerted") != state.quake) ? { UserDefaults.standard.set(state.quake, forKey: "quake.alerted"); return AlertConfiguration(title: "地震预警", body: "\(state.quake)", sound: .default) }() : nil) } }
         }
     }
@@ -8052,10 +8051,9 @@ final class CM7: NSObject, ObservableObject, CLLocationManagerDelegate { static 
         var diff = target - heading
         if diff > 180 { diff -= 360 }
         if diff < -180 { diff += 360 }
-        heading += diff * 0.8
+        heading += diff
         if heading < 0 { heading += 360 }
         if heading >= 360 { heading -= 360 }
-        pushIsland()
     }
 }
 
@@ -8171,7 +8169,8 @@ struct CV7: View {
     private var quakeSMSText: String {
         let quake = (UserDefaults.standard.string(forKey: "quake.island") ?? "").replacingOccurrences(of: "距你", with: "距我")
         let place = compass.place == "—" ? "" : compass.place
-        let coords = compass.latitude == 0 && compass.longitude == 0 ? "" : (lang.lang == .zh ? "\n位置 \(place)\n经纬度 \(compass.latitude >= 0 ? "北纬" : "南纬")\(String(format: "%.5f", abs(compass.latitude)))° \(compass.longitude >= 0 ? "东经" : "西经")\(String(format: "%.5f", abs(compass.longitude)))°" : "\nLocation \(place)\nCoordinates \(String(format: "%.5f, %.5f", compass.latitude, compass.longitude))")
+        let smsCoord = gcj02Coordinate(CLLocationCoordinate2D(latitude: compass.latitude, longitude: compass.longitude))
+        let coords = compass.latitude == 0 && compass.longitude == 0 ? "" : (lang.lang == .zh ? "\n位置 \(place)\n经纬度 \(smsCoord.latitude >= 0 ? "北纬" : "南纬")\(String(format: "%.5f", abs(smsCoord.latitude)))° \(smsCoord.longitude >= 0 ? "东经" : "西经")\(String(format: "%.5f", abs(smsCoord.longitude)))°" : "\nLocation \(place)\nCoordinates \(String(format: "%.5f, %.5f", smsCoord.latitude, smsCoord.longitude))")
         let timeFormatter = DateFormatter(); timeFormatter.locale = Locale(identifier: lang.lang == .zh ? "zh_CN" : "en_US"); timeFormatter.dateFormat = lang.lang == .zh ? "yyyy年M月d日 HH:mm" : "MMM d, yyyy HH:mm"
         let wind = (lang.lang == .zh ? "\n风 \(Int(compass.windSpeed.rounded()))公里/时\n阵风 \(Int(compass.windGust.rounded()))公里/时\n方向 \(Int(compass.windDir.rounded()))°\n时间 " : "\nWind \(Int(compass.windSpeed.rounded())) km/h\nGust \(Int(compass.windGust.rounded())) km/h\nDir \(Int(compass.windDir.rounded()))°\nTime ") + timeFormatter.string(from: Date())
         let altitudePressure = lang.lang == .zh ? "\n海拔 \(Int(compass.altitude.rounded()))米\n气压 \(String(format: "%.1f", compass.pressure))hPa" : "\nAltitude \(Int(compass.altitude.rounded())) m\nPressure \(String(format: "%.1f", compass.pressure)) hPa"
@@ -8269,27 +8268,27 @@ struct CV7: View {
                     Text(lang.lang == .zh ? "指南针" : "Compass").font(.largeTitle.bold()).foregroundColor(.white)
                     Spacer(minLength: 0)
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 12) {
-                        Text(lang.lang == .zh ? "模拟" : "Test").font(.system(size: 13, weight: .semibold)).opacity(0)
-                        Text(lang.lang == .zh ? "地震预警" : "Quake Alert").font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
+                    HStack(spacing: 6) {
+                        Text(lang.lang == .zh ? "模拟" : "Test").font(.system(size: 15, weight: .semibold)).opacity(0)
+                        Text(lang.lang == .zh ? "地震预警" : "Quake Alert").font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
                         Spacer()
-                        Toggle("", isOn: Binding(get: { quakeAlert }, set: { value in if value { quakeAlert = true } else { showQuakeOffWarning = true } })).labelsHidden().tint(.red).scaleEffect(0.8)
+                        Toggle("", isOn: Binding(get: { quakeAlert }, set: { value in if value { quakeAlert = true } else { showQuakeOffWarning = true } })).labelsHidden().tint(.red).scaleEffect(1.0)
                     }
-                    HStack(spacing: 12) {
-                        Button(lang.lang == .zh ? "模拟" : "Test") { quakeCountdown = 20; UserDefaults.standard.set("四川雅安 5.3级 距你320公里", forKey: "quake.island"); UserDefaults.standard.set(20, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + 20, forKey: "quake.end"); UserDefaults.standard.removeObject(forKey: "quake.alerted"); showQuakeAlert = true; CM7.shared.pushIsland(force: true); MapNavigationManager.shared.stopSpeakingForQuake(); for i in 1...20 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i)) { guard showQuakeAlert else { return }; quakeCountdown = 20 - i; UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play(); CM7.shared.pushIsland(force: true) } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error) } }; quakeAlertText = "四川雅安 5.3级 距你320公里 \(quakeCountdown)秒后到达 请远离玻璃和高处物品" }.font(.system(size: 13, weight: .semibold)).foregroundColor(.yellow)
+                    HStack(spacing: 6) {
+                        Button(lang.lang == .zh ? "模拟" : "Test") { quakeCountdown = 20; UserDefaults.standard.set("四川雅安 5.3级 距你320公里", forKey: "quake.island"); UserDefaults.standard.set(20, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + 20, forKey: "quake.end"); UserDefaults.standard.removeObject(forKey: "quake.alerted"); showQuakeAlert = true; CM7.shared.pushIsland(force: true); MapNavigationManager.shared.stopSpeakingForQuake(); for i in 1...20 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i)) { guard showQuakeAlert else { return }; quakeCountdown = 20 - i; UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play(); CM7.shared.pushIsland(force: true) } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error) } }; quakeAlertText = "四川雅安 5.3级 距你320公里 \(quakeCountdown)秒后到达 请远离玻璃和高处物品" }.font(.system(size: 15, weight: .semibold)).foregroundColor(.yellow).offset(x: -6)
                         Button { showQuakes = true; fq7() } label: {
                             HStack(spacing: 8) {
-                                Text(lang.lang == .zh ? "地震信息" : "Quakes").font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
+                                Text(lang.lang == .zh ? "地震信息" : "Quakes").font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
                                 Spacer()
                                 Image(systemName: "chevron.right").font(.system(size: 14, weight: .bold)).foregroundColor(.white.opacity(0.8))
                             }.contentShape(Rectangle())
                         }
                     }
-                    HStack(spacing: 12) {
-                        Text(lang.lang == .zh ? "模拟" : "Test").font(.system(size: 13, weight: .semibold)).opacity(0)
+                    HStack(spacing: 6) {
+                        Text(lang.lang == .zh ? "模拟" : "Test").font(.system(size: 15, weight: .semibold)).opacity(0)
                         Button { emergencyContacts = UserDefaults.standard.stringArray(forKey: "quake.emergencyContacts") ?? []; showEmergencyContacts = true } label: {
                             HStack(spacing: 8) {
-                                Text(lang.lang == .zh ? "紧急联系人" : "Emergency").font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
+                                Text(lang.lang == .zh ? "紧急联系人" : "Emergency").font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
                                 Spacer()
                                 if !emergencyContacts.isEmpty { Text("\(emergencyContacts.count)").font(.system(size: 14, weight: .bold)).foregroundColor(.red).frame(minWidth: 26, minHeight: 26).background(Circle().fill(Color.white)) }
                                 Image(systemName: "chevron.right").font(.system(size: 14, weight: .bold)).foregroundColor(.white.opacity(0.8))
@@ -8297,8 +8296,8 @@ struct CV7: View {
                         }
                     }
                 }
-                .padding(.horizontal, 10).padding(.vertical, 8)
-                .frame(width: 214)
+                .padding(.horizontal, 6).padding(.vertical, 8)
+                .frame(width: UIScreen.main.bounds.width < UIScreen.main.bounds.height ? 214 : 214)
                 .background(RoundedRectangle(cornerRadius: 22).fill(LinearGradient(colors: [Color(red: 0.85, green: 0.08, blue: 0.10), Color(red: 0.45, green: 0.02, blue: 0.05)], startPoint: .top, endPoint: .bottom)))
                 .overlay(RoundedRectangle(cornerRadius: 22).stroke(Color.white.opacity(0.45), lineWidth: 1))
                 }

@@ -315,8 +315,10 @@ final class MapNavigationManager: NSObject, ObservableObject, CLLocationManagerD
         guard let last = coordinates.last else { return nil }
         return CLLocation(latitude: last.latitude, longitude: last.longitude)
     }
+    func stopSpeakingForQuake() { synthesizer.stopSpeaking(at: .immediate) }
+    func resumeSpeakingAfterQuake() { if navigating, !instruction.isEmpty { speak(instruction) } }
     private func speak(_ text: String) {
-        guard voiceOn, !text.isEmpty else { return }
+        guard voiceOn, !text.isEmpty, (UserDefaults.standard.string(forKey: "quake.island") ?? "").isEmpty else { return }
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .voicePrompt, options: [.duckOthers, .mixWithOthers])
         try? AVAudioSession.sharedInstance().setActive(true)
         let utterance = AVSpeechUtterance(string: text)
@@ -450,6 +452,142 @@ struct MapTapView: UIViewRepresentable {
 }
 
 struct ActivityView: UIViewControllerRepresentable { var items: [Any]; func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: items, applicationActivities: nil) }; func updateUIViewController(_ vc: UIActivityViewController, context: Context) {} }
+
+final class MapDictationManager: NSObject, ObservableObject {
+    static let shared = MapDictationManager()
+    @Published var listening = false
+    @Published var starting = false
+    @Published var transcript = ""
+    @Published var errorText = ""
+    private let audioEngine = AVAudioEngine()
+    private var recognizer: SFSpeechRecognizer?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var onText: ((String) -> Void)?
+    private var onFinish: (() -> Void)?
+    private var zh = true
+    private var generation = 0
+
+    func start(zh: Bool, onText: @escaping (String) -> Void, onFinish: @escaping () -> Void) {
+        stop(finish: false)
+        self.zh = zh
+        self.onText = onText
+        self.onFinish = onFinish
+        transcript = ""
+        errorText = ""
+        starting = true
+        generation += 1
+        let gen = generation
+        SFSpeechRecognizer.requestAuthorization { [weak self] status in
+            DispatchQueue.main.async {
+                guard let self = self, self.generation == gen else { return }
+                if status != .authorized {
+                    self.starting = false
+                    self.errorText = zh ? "没有语音识别权限，请到设置里允许后重试。" : "Speech recognition is not allowed. Allow it in Settings and try again."
+                    return
+                }
+                AVAudioSession.sharedInstance().requestRecordPermission { allowed in
+                    DispatchQueue.main.async {
+                        guard self.generation == gen else { return }
+                        if !allowed {
+                            self.starting = false
+                            self.errorText = zh ? "没有麦克风权限，请到设置里允许后重试。" : "Microphone is not allowed. Allow it in Settings and try again."
+                            return
+                        }
+                        self.beginListening(gen: gen)
+                    }
+                }
+            }
+        }
+    }
+
+    private func beginListening(gen: Int) {
+        let locale = Locale(identifier: zh ? "zh-CN" : "en-US")
+        recognizer = SFSpeechRecognizer(locale: locale)
+        guard let recognizer = recognizer, recognizer.isAvailable else {
+            starting = false
+            errorText = zh ? "听写暂时不可用，请稍后再试。" : "Dictation is unavailable right now."
+            return
+        }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.record, mode: .measurement, options: [.duckOthers])
+            try session.setActive(true, options: .notifyOthersOnDeactivation)
+            let req = SFSpeechAudioBufferRecognitionRequest()
+            req.shouldReportPartialResults = true
+            req.taskHint = .search
+            request = req
+            let input = audioEngine.inputNode
+            let format = input.outputFormat(forBus: 0)
+            input.removeTap(onBus: 0)
+            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+                req.append(buffer)
+            }
+            audioEngine.prepare()
+            try audioEngine.start()
+            listening = true
+            starting = false
+            task = recognizer.recognitionTask(with: req) { [weak self] result, error in
+                DispatchQueue.main.async {
+                    guard let self = self, self.generation == gen, self.listening else { return }
+                    if let result = result {
+                        let text = result.bestTranscription.formattedString
+                        self.transcript = text
+                        self.onText?(text)
+                        if result.isFinal {
+                            self.stop(finish: true)
+                        }
+                    }
+                    if error != nil {
+                        if self.transcript.isEmpty {
+                            self.listening = false
+                            self.starting = false
+                            self.cleanupAudio()
+                            self.errorText = self.zh ? "没有听清，请再说一次。" : "I did not hear that. Please try again."
+                        } else {
+                            self.stop(finish: true)
+                        }
+                    }
+                }
+            }
+        } catch {
+            starting = false
+            listening = false
+            cleanupAudio()
+            errorText = zh ? "听写打开失败，请再试一次。" : "Dictation failed to start. Please try again."
+        }
+    }
+
+    func stop(finish: Bool) {
+        let wasActive = listening || starting
+        generation += 1
+        listening = false
+        starting = false
+        cleanupAudio()
+        if finish && wasActive {
+            let callback = onFinish
+            onFinish = nil
+            callback?()
+        }
+    }
+
+    func clearError() {
+        errorText = ""
+        transcript = ""
+    }
+
+    private func cleanupAudio() {
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        request?.endAudio()
+        task?.cancel()
+        request = nil
+        task = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+}
 
 struct MapSearchResult: Identifiable { let id = UUID(); let name: String; let subtitle: String; let latitude: Double; let longitude: Double }
 struct MapPageView: View {
@@ -7285,7 +7423,7 @@ struct CV7: View {
         let idx = Int((age / synodic * 8).rounded()) % 8
         return (fmt(rise), fmt(rise + 745), lang.lang == .zh ? namesZh[idx] : namesEn[idx])
     }
-    func fq7() { guard let url = URL(string: NCVault.s(16314)) else { return }; URLSession.shared.dataTask(with: url) { data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }; var items: [String] = []; for i in 1...20 { if let it = obj["No\(i)"] as? [String: Any], let loc = it["location"] as? String, let mag = it["magnitude"] as? String, let time = it["time"] as? String { items.append("\(loc)  \(mag)级\n\(time)") } }; DispatchQueue.main.async { quakeItems = items; if quakeAlert, compass.latitude != 0, let first = obj["No1"] as? [String: Any], let la = Double(first["latitude"] as? String ?? ""), let lo = Double(first["longitude"] as? String ?? ""), let loc = first["location"] as? String, let mag = first["magnitude"] as? String { let dLat = (la - compass.latitude) * 111; let dLon = (lo - compass.longitude) * 96; let dist = Int((dLat*dLat + dLon*dLon).squareRoot()); if dist < 1000 { quakeCountdown = max(0, Int(Double(dist) / 3.5)); quakeAlertText = "\(loc) \(mag)级 距你\(dist)公里"; UserDefaults.standard.set(quakeAlertText, forKey: "quake.island"); UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + Double(quakeCountdown), forKey: "quake.end"); showQuakeAlert = true } } }; if let u2 = URL(string: NCVault.s(16315)) { URLSession.shared.dataTask(with: u2) { d2, _, _ in guard let d2 = d2, let o2 = try? JSONSerialization.jsonObject(with: d2) as? [String: Any], let feats = o2["features"] as? [[String: Any]] else { return }; var extra: [String] = []; for f in feats.prefix(10) { if let props = f["properties"] as? [String: Any], let place = props["place"] as? String, let mag = props["mag"] as? Double { extra.append("\(place)  \(mag)级") } }; DispatchQueue.main.async { quakeItems = items + extra; UserDefaults.standard.set(quakeItems, forKey: "quakeHistory") } }.resume() } }.resume() }
+    func fq7() { guard let url = URL(string: NCVault.s(16314)) else { return }; URLSession.shared.dataTask(with: url) { data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }; var items: [String] = []; for i in 1...20 { if let it = obj["No\(i)"] as? [String: Any], let loc = it["location"] as? String, let mag = it["magnitude"] as? String, let time = it["time"] as? String { items.append("\(loc)  \(mag)级\n\(time)") } }; DispatchQueue.main.async { quakeItems = items; if quakeAlert, compass.latitude != 0, let first = obj["No1"] as? [String: Any], let la = Double(first["latitude"] as? String ?? ""), let lo = Double(first["longitude"] as? String ?? ""), let loc = first["location"] as? String, let mag = first["magnitude"] as? String { let dLat = (la - compass.latitude) * 111; let dLon = (lo - compass.longitude) * 96; let dist = Int((dLat*dLat + dLon*dLon).squareRoot()); if dist < 1000 { quakeCountdown = max(0, Int(Double(dist) / 3.5)); quakeAlertText = "\(loc) \(mag)级 距你\(dist)公里"; UserDefaults.standard.set(quakeAlertText, forKey: "quake.island"); UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + Double(quakeCountdown), forKey: "quake.end"); showQuakeAlert = true; MapNavigationManager.shared.stopSpeakingForQuake() } } }; if let u2 = URL(string: NCVault.s(16315)) { URLSession.shared.dataTask(with: u2) { d2, _, _ in guard let d2 = d2, let o2 = try? JSONSerialization.jsonObject(with: d2) as? [String: Any], let feats = o2["features"] as? [[String: Any]] else { return }; var extra: [String] = []; for f in feats.prefix(10) { if let props = f["properties"] as? [String: Any], let place = props["place"] as? String, let mag = props["mag"] as? Double { extra.append("\(place)  \(mag)级") } }; DispatchQueue.main.async { quakeItems = items + extra; UserDefaults.standard.set(quakeItems, forKey: "quakeHistory") } }.resume() } }.resume() }
     private var wt7: String { lang.lang == .zh ? compass.weatherText : compass.weatherText.replacingOccurrences(of: "多云", with: "Cloudy") }
     private var wd7: String { let base = lang.lang == .zh ? compass.weatherDetail : compass.weatherDetail.replacingOccurrences(of: "湿度", with: "Humidity").replacingOccurrences(of: "降水量", with: "Rain"); let aqi = compass.aqi >= 0 ? (lang.lang == .zh ? "\n空气质量 \(Int(compass.aqi.rounded()))" : "\nAQI \(Int(compass.aqi.rounded()))") : ""; let uv = compass.uvIndex >= 0 ? (lang.lang == .zh ? "\n紫外线 \(Int(compass.uvIndex.rounded()))" : "\nUV \(Int(compass.uvIndex.rounded()))") : ""; let feels = compass.feelsLike > -900 ? (lang.lang == .zh ? "\n体感温度 \(Int(compass.feelsLike.rounded()))°" : "\nFeels like \(Int(compass.feelsLike.rounded()))°") : ""; let vis = compass.visibilityKm >= 0 ? (lang.lang == .zh ? "\n能见度 \(String(format: "%.1f", compass.visibilityKm))公里" : "\nVisibility \(String(format: "%.1f", compass.visibilityKm)) km") : ""; return base + aqi + uv + feels + vis }
     private var direction: String {
@@ -7299,7 +7437,7 @@ struct CV7: View {
             LinearGradient(colors: [Color(red: 0.35, green: 0.60, blue: 1.0), Color(red: 0.0, green: 0.28, blue: 0.85)], startPoint:.top, endPoint:.bottom).ignoresSafeArea()
             ScrollView {
             VStack(spacing: 10) {
-                HStack(alignment: .top) { Text(lang.lang == .zh ? "指南针" : "Compass").font(.largeTitle.bold()).foregroundColor(.white); Spacer(); VStack(alignment: .leading, spacing: 6) { HStack { Button(lang.lang == .zh ? "模拟" : "Test") { quakeCountdown = 20; UserDefaults.standard.set("四川雅安 5.3级 距你320公里", forKey: "quake.island"); UserDefaults.standard.set(20, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + 20, forKey: "quake.end"); showQuakeAlert = true; for i in 1...20 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i)) { guard showQuakeAlert else { return }; quakeCountdown = 20 - i; UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play() } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error) } }; quakeAlertText = "四川雅安 5.3级 距你320公里 \(quakeCountdown)秒后到达 请远离玻璃和高处物品" }.font(.system(size: 16, weight: .semibold)).foregroundColor(.red).offset(y: 12); Text(lang.lang == .zh ? "地震预警" : "Quake Alert") .font(.system(size: 15, weight: .semibold)).foregroundColor(.black); Toggle("", isOn: $quakeAlert).labelsHidden().tint(.red).scaleEffect(0.75) }; HStack { Text(lang.lang == .zh ? "模拟" : "Test").font(.system(size: 16, weight: .semibold)).opacity(0); Button { showQuakes = true; fq7() } label: { HStack { Text(lang.lang == .zh ? "地震信息" : "Quakes").font(.system(size: 15, weight: .semibold)).foregroundColor(.black); Image(systemName: "chevron.right").font(.system(size: 13, weight: .bold)).foregroundColor(.gray) } } } }.padding(4).liquidGlass(corner: 12).scaleEffect(0.92).offset(x: 10) }
+                HStack(alignment: .top) { Text(lang.lang == .zh ? "指南针" : "Compass").font(.largeTitle.bold()).foregroundColor(.white); Spacer(); VStack(alignment: .leading, spacing: 6) { HStack { Button(lang.lang == .zh ? "模拟" : "Test") { quakeCountdown = 20; UserDefaults.standard.set("四川雅安 5.3级 距你320公里", forKey: "quake.island"); UserDefaults.standard.set(20, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + 20, forKey: "quake.end"); showQuakeAlert = true; MapNavigationManager.shared.stopSpeakingForQuake(); for i in 1...20 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i)) { guard showQuakeAlert else { return }; quakeCountdown = 20 - i; UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play() } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error) } }; quakeAlertText = "四川雅安 5.3级 距你320公里 \(quakeCountdown)秒后到达 请远离玻璃和高处物品" }.font(.system(size: 16, weight: .semibold)).foregroundColor(.red).offset(y: 12); Text(lang.lang == .zh ? "地震预警" : "Quake Alert") .font(.system(size: 15, weight: .semibold)).foregroundColor(.black); Toggle("", isOn: $quakeAlert).labelsHidden().tint(.red).scaleEffect(0.75) }; HStack { Text(lang.lang == .zh ? "模拟" : "Test").font(.system(size: 16, weight: .semibold)).opacity(0); Button { showQuakes = true; fq7() } label: { HStack { Text(lang.lang == .zh ? "地震信息" : "Quakes").font(.system(size: 15, weight: .semibold)).foregroundColor(.black); Image(systemName: "chevron.right").font(.system(size: 13, weight: .bold)).foregroundColor(.gray) } } } }.padding(4).liquidGlass(corner: 12).scaleEffect(0.92).offset(x: 10) }
                 ZStack {
                     Circle().fill(!tubeLevel && compass.tiltAngle < 0.5 ? Color.green.opacity(0.55) : Color.white.opacity(0.18)).frame(width: 110, height: 110).overlay(Circle().stroke(!tubeLevel && compass.tiltAngle < 0.5 ? Color.green : Color.white.opacity(0.9), lineWidth: 1.5))
                     Circle().stroke(!tubeLevel && compass.tiltAngle < 0.5 ? Color.green : Color.white.opacity(0.7), lineWidth: 1).frame(width: 56, height: 56)
@@ -7435,7 +7573,7 @@ struct CV7: View {
             }
         }
         .onAppear { compass.start(); Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in if quakeAlert { fq7() } }; if quakeItems.isEmpty { quakeItems = UserDefaults.standard.stringArray(forKey: "quakeHistory") ?? [] }; if quakeAlert { fq7() } }
-        .fullScreenCover(isPresented: $showQuakeAlert) { ZStack { Color.clear.onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in if showQuakeAlert { quakeCountdown = UserDefaults.standard.integer(forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play() } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error) } }; LinearGradient(colors: [Color.red, Color(red: 0.6, green: 0, blue: 0)], startPoint: .top, endPoint: .bottom).ignoresSafeArea(); VStack(spacing: 24) { Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 70)).foregroundColor(.white); Text(lang.lang == .zh ? "地震预警" : "Earthquake Alert").font(.system(size: 44, weight: .bold)).foregroundColor(.white); Text(UserDefaults.standard.string(forKey: "quake.island") ?? "").font(.system(size: 24, weight: .bold)).foregroundColor(.white); if quakeCountdown > 1 { Text(Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: "quake.end")), style: .timer).font(.system(size: 80, weight: .bold)).foregroundColor(.yellow) }; Text(quakeCountdown > 1 ? (lang.lang == .zh ? "秒后到达" : "seconds") : (lang.lang == .zh ? "地震波已到达" : "Arrived")).font(.system(size: quakeCountdown > 1 ? 28 : 32, weight: .bold)).foregroundColor(.yellow); Text(lang.lang == .zh ? "请远离玻璃和高处物品" : "Stay away from glass").font(.system(size: 28, weight: .bold)).foregroundColor(.white).foregroundColor(.white).multilineTextAlignment(.center).padding(); Button(lang.lang == .zh ? "知道了" : "OK") { showQuakeAlert = false; QuakeSound.shared.stop(); UserDefaults.standard.set("", forKey: "quake.island"); CM7.shared.pushIsland(force: true) }.font(.title3.bold()).foregroundColor(.red).padding(.horizontal, 50).padding(.vertical, 14).background(Capsule().fill(Color.white)) } } }
+        .fullScreenCover(isPresented: $showQuakeAlert) { ZStack { Color.clear.onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in if showQuakeAlert { quakeCountdown = UserDefaults.standard.integer(forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play() } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error) } }; LinearGradient(colors: [Color.red, Color(red: 0.6, green: 0, blue: 0)], startPoint: .top, endPoint: .bottom).ignoresSafeArea(); VStack(spacing: 24) { Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 70)).foregroundColor(.white); Text(lang.lang == .zh ? "地震预警" : "Earthquake Alert").font(.system(size: 44, weight: .bold)).foregroundColor(.white); Text(UserDefaults.standard.string(forKey: "quake.island") ?? "").font(.system(size: 24, weight: .bold)).foregroundColor(.white); if quakeCountdown > 1 { Text(Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: "quake.end")), style: .timer).font(.system(size: 80, weight: .bold)).foregroundColor(.yellow) }; Text(quakeCountdown > 1 ? (lang.lang == .zh ? "秒后到达" : "seconds") : (lang.lang == .zh ? "地震波已到达" : "Arrived")).font(.system(size: quakeCountdown > 1 ? 28 : 32, weight: .bold)).foregroundColor(.yellow); Text(lang.lang == .zh ? "请远离玻璃和高处物品" : "Stay away from glass").font(.system(size: 28, weight: .bold)).foregroundColor(.white).foregroundColor(.white).multilineTextAlignment(.center).padding(); Button(lang.lang == .zh ? "知道了" : "OK") { showQuakeAlert = false; QuakeSound.shared.stop(); UserDefaults.standard.set("", forKey: "quake.island"); CM7.shared.pushIsland(force: true); MapNavigationManager.shared.resumeSpeakingAfterQuake() }.font(.title3.bold()).foregroundColor(.red).padding(.horizontal, 50).padding(.vertical, 14).background(Capsule().fill(Color.white)) } } }
         .fullScreenCover(isPresented: $showQuakes) { ZStack { LinearGradient(colors: [Color(red: 0.85, green: 0.08, blue: 0.10), Color(red: 0.45, green: 0.02, blue: 0.05)], startPoint: .top, endPoint: .bottom).ignoresSafeArea(); VStack(spacing: 12) { HStack { Text(lang.lang == .zh ? "地震信息" : "Earthquakes").font(.title.bold()).foregroundColor(.white); Spacer(); Button(lang.lang == .zh ? "清空历史" : "Clear") { quakeItems = []; UserDefaults.standard.removeObject(forKey: "quakeHistory") }.foregroundColor(.white) }.padding(); ScrollView { VStack(spacing: 10) { ForEach(quakeItems, id: \.self) { item in Text(item).foregroundColor(.white).frame(maxWidth: .infinity, alignment: .leading).padding().background(RoundedRectangle(cornerRadius: 16).fill(Color.white.opacity(0.16))) } }.padding(.horizontal) }; Divider(); Button { showQuakes = false } label: { Text(lang.lang == .zh ? "关闭" : "Close").font(.headline).foregroundColor(.red).frame(maxWidth: .infinity).padding(.vertical, 16).background(RoundedRectangle(cornerRadius: 28).fill(Color.white.opacity(0.92))) }.padding(.horizontal, 24).padding(.vertical, 16) } } }
     }
 }

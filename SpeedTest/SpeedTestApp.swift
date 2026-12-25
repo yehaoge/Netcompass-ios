@@ -8534,6 +8534,8 @@ struct ContentView: View {
         }
     }
 
+    }
+
 
     private var aboutSheet: some View {
         ScrollView(showsIndicators: true) {
@@ -8612,7 +8614,7 @@ struct ContentView: View {
 
     private var lockScreenSheet: some View {
         ZStack { Color(red: 0.95, green: 0.95, blue: 0.97).ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 16) {
+            ScrollView(showsIndicators: true) { VStack(alignment: .leading, spacing: 16) {
                 HStack { Button { showLockScreen = false } label: { Image(systemName: "chevron.left").font(.title2.bold()).foregroundColor(.black).frame(width: 44, height: 44).background(Circle().fill(Color.white)) }; Spacer() }
                 Text(lang.lang == .zh ? "显示" : "Display").font(.largeTitle.bold())
                 VStack(alignment: .leading, spacing: 8) { HStack { Text(lang.lang == .zh ? "显示开关" : "Display"); Spacer(); Toggle("", isOn: Binding(get: { lockScreen }, set: { v in lockScreen = v; dynamicIsland = v; toggleDynamicIsland(v) })).labelsHidden().tint(.black) }; Text(lang.lang == .zh ? "支持灵动岛和锁屏实时活动" : "Supports Dynamic Island and Lock Screen Live Activity").foregroundColor(.gray) }.padding().background(RoundedRectangle(cornerRadius: 20).fill(Color.white))
@@ -8633,11 +8635,9 @@ struct ContentView: View {
                 }.padding().background(RoundedRectangle(cornerRadius: 20).fill(Color.white))
                 Text(lang.lang == .zh ? "小岛显示" : "Small Island").foregroundColor(.gray)
                 VStack(alignment: .leading, spacing: 8) { Button { smallMode = 0 } label: { HStack { Text(lang.lang == .zh ? "指南针显示" : "Show Compass").foregroundColor(.black); Spacer(); if smallMode == 0 { Image(systemName: "checkmark").font(.body.bold()).foregroundColor(.black) } }.contentShape(Rectangle()) }.disabled(!dynamicIsland); Divider(); Button { smallMode = 1 } label: { HStack { Text(lang.lang == .zh ? "速度显示" : "Show Speed").foregroundColor(.black); Spacer(); if smallMode == 1 { Image(systemName: "checkmark").font(.body.bold()).foregroundColor(.black) } }.contentShape(Rectangle()) }.disabled(!dynamicIsland); Divider(); Button { smallMode = 2 } label: { HStack { Text(lang.lang == .zh ? "指南针 / 速度显示" : "Compass / Speed").foregroundColor(.black); Spacer(); if smallMode == 2 { Image(systemName: "checkmark").font(.body.bold()).foregroundColor(.black) } }.contentShape(Rectangle()) }.disabled(!dynamicIsland) }.padding().background(RoundedRectangle(cornerRadius: 20).fill(Color.white))
-            }.padding()
-            }
+            }.padding(.horizontal).padding(.top, 8).padding(.bottom, 110)
+            } }
         }
-    }
-
 
     private var introSheet: some View {
         let sections: [(String, String)] = lang.lang == .zh ? [

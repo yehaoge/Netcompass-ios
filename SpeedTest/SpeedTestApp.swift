@@ -797,6 +797,7 @@ struct MapPageView: View {
     @State private var nameText = ""
     @State private var nameAction = 0
     @State private var showGuideDetail = false
+    @State private var unpinTarget = 0
     @State private var guideDragHeight: CGFloat? = nil
     @State private var guideDragStartHeight: CGFloat = 560
     @State private var guideSheetHeight: CGFloat = 560
@@ -980,7 +981,6 @@ struct MapPageView: View {
                                             } label: { Image(systemName: "ellipsis").foregroundColor(.gray).frame(width: 40, height: 40) }
                                         }
                                         .padding(14).background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.92)))
-                                        .contextMenu { Button(role: .destructive) { lastViewed = ""; UserDefaults.standard.removeObject(forKey: "mapLastViewed") } label: { Label(zh ? "删除建议" : "Delete suggestion", systemImage: "trash") } }
                                     }
                                     Text(zh ? "地点" : "Places").font(.title3.bold())
                                     ScrollView(.horizontal, showsIndicators: false) {
@@ -992,10 +992,7 @@ struct MapPageView: View {
                                                 Text(homePlace.isEmpty ? (zh ? "添加" : "Add") : (homeDriveText.isEmpty ? placeDistanceText(homePlace) : homeDriveText)).font(.caption).foregroundColor(homePlace.isEmpty ? .blue : .gray).lineLimit(1)
                                             }
                                         }
-                                        .contextMenu {
-                                            Button { openAddPlace(mode: 1) } label: { Label(zh ? "编辑详细信息" : "Edit details", systemImage: "info.circle") }
-                                            if !homePlace.isEmpty { Button(role: .destructive) { homePlace = ""; homeDriveText = ""; UserDefaults.standard.removeObject(forKey: "mapHomePlace"); showToast(zh ? "已取消置顶" : "Unpinned") } label: { Label(zh ? "取消置顶" : "Unpin", systemImage: "pin.slash") } }
-                                        }
+                                        .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in if homePlace.isEmpty { openAddPlace(mode: 1) } else { unpinTarget = 1 } })
                                         Button { tapSavedPlace(isHome: false) } label: {
                                             VStack(spacing: 8) {
                                                 Image(systemName: "briefcase.fill").font(.system(size: 38)).foregroundColor(workPlace.isEmpty ? .blue : .white).frame(width: 92, height: 92).background(Circle().fill(workPlace.isEmpty ? Color.blue.opacity(0.14) : Color.brown))
@@ -1003,10 +1000,7 @@ struct MapPageView: View {
                                                 Text(workPlace.isEmpty ? (zh ? "添加" : "Add") : (workDriveText.isEmpty ? placeDistanceText(workPlace) : workDriveText)).font(.caption).foregroundColor(workPlace.isEmpty ? .blue : .gray).lineLimit(1)
                                             }
                                         }
-                                        .contextMenu {
-                                            Button { openAddPlace(mode: 2) } label: { Label(zh ? "编辑详细信息" : "Edit details", systemImage: "info.circle") }
-                                            if !workPlace.isEmpty { Button(role: .destructive) { workPlace = ""; workDriveText = ""; UserDefaults.standard.removeObject(forKey: "mapWorkPlace"); showToast(zh ? "已取消置顶" : "Unpinned") } label: { Label(zh ? "取消置顶" : "Unpin", systemImage: "pin.slash") } }
-                                        }
+                                        .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in if workPlace.isEmpty { openAddPlace(mode: 2) } else { unpinTarget = 2 } })
                                         if !schoolPlace.isEmpty {
                                             Button { tapPinnedPlace(schoolPlace) } label: {
                                                 VStack(spacing: 8) {
@@ -1025,9 +1019,7 @@ struct MapPageView: View {
                                                     Text(placeDistanceText(item)).font(.caption).foregroundColor(.gray)
                                                 }
                                             }
-                                            .contextMenu {
-                                                Button(role: .destructive) { pinnedPlaces.removeAll { $0 == item }; UserDefaults.standard.set(pinnedPlaces, forKey: "mapPinnedPlaces"); showToast(zh ? "已取消置顶" : "Unpinned") } label: { Label(zh ? "取消置顶" : "Unpin", systemImage: "pin.slash") }
-                                            }
+                                            .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in pinnedPlaces.removeAll { $0 == item }; UserDefaults.standard.set(pinnedPlaces, forKey: "mapPinnedPlaces"); showToast(zh ? "已取消置顶" : "Unpinned") })
                                         }
                                         Button { openAddPlace(mode: 0) } label: {
                                             VStack(spacing: 8) {
@@ -1135,7 +1127,6 @@ struct MapPageView: View {
                                                         Image(systemName: "chevron.right").foregroundColor(.gray)
                                                     }
                                                     .padding(.vertical, 10)
-                                                    .contextMenu { Button(role: .destructive) { favorites.removeAll { $0 == item }; UserDefaults.standard.set(favorites, forKey: "mapFavorites"); setGuidePlaces("common", guidePlaces("common").filter { savedPlaceName($0) != item }) } label: { Label(zh ? "删除" : "Delete", systemImage: "trash") } }
                                                     if item != favorites.last { Divider().padding(.leading, 42) }
                                                 }
                                             }
@@ -1171,6 +1162,11 @@ struct MapPageView: View {
             .animation(mapLandscape ? nil : .spring(response: 0.38, dampingFraction: 0.86), value: sheetLevel)
             .onChange(of: searchFocused) { focused in if focused { sheetLevel = 2; showHistory = true } else { showHistory = false } }
             .onChange(of: query) { _ in if searchFocused { searchLive() } }
+            .confirmationDialog(zh ? "置顶地点" : "Pinned place", isPresented: Binding(get: { unpinTarget != 0 }, set: { if !$0 { unpinTarget = 0 } })) {
+                Button(zh ? "编辑详细信息" : "Edit details") { let t = unpinTarget; unpinTarget = 0; openAddPlace(mode: t) }
+                Button(zh ? "取消置顶" : "Unpin", role: .destructive) { if unpinTarget == 1 { homePlace = ""; homeDriveText = ""; UserDefaults.standard.removeObject(forKey: "mapHomePlace") } else if unpinTarget == 2 { workPlace = ""; workDriveText = ""; UserDefaults.standard.removeObject(forKey: "mapWorkPlace") }; unpinTarget = 0; showToast(zh ? "已取消置顶" : "Unpinned") }
+                Button(zh ? "取消" : "Cancel", role: .cancel) { unpinTarget = 0 }
+            }
             if !compass.weatherText.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: compass.weatherIcon).foregroundColor(.orange)

@@ -211,6 +211,7 @@ final class MapNavigationManager: NSObject, ObservableObject, CLLocationManagerD
     @Published var cameraPoints: [(Double, Double, String)] = []
     @Published var speedLimitText = ""
     @Published var weatherText = ""
+    @Published var gpsText = ""
     private var weatherAlerted = false
     private var cameras: [(Double, Double, String)] = []
     private var cameraFetchAt = Date.distantPast
@@ -388,6 +389,7 @@ final class MapNavigationManager: NSObject, ObservableObject, CLLocationManagerD
         request.source = MKMapItem(placemark: MKPlacemark(coordinate: gcj02Coordinate(current.coordinate)))
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: destination))
         request.transportType = transport == 0 ? .automobile : .walking
+        if transport != 0 { request.requestsAlternateRoutes = false }
         request.requestsAlternateRoutes = false
         MKDirections(request: request).calculate { [weak self] response, _ in
             DispatchQueue.main.async {
@@ -446,7 +448,7 @@ final class MapNavigationManager: NSObject, ObservableObject, CLLocationManagerD
     }
     func stopSpeakingForQuake() { synthesizer.stopSpeaking(at: .immediate) }
     func resumeSpeakingAfterQuake() { if navigating, !instruction.isEmpty { speak(instruction) } }
-    private func checkCameras(_ raw: CLLocation) {
+    private func checkCameras(_ raw: CLLocation) { gpsText = raw.horizontalAccuracy < 0 ? (zh ? "手机卫星信号弱" : "GPS weak") : (raw.horizontalAccuracy <= 10 ? (zh ? "卫星信号强" : "GPS strong") : (raw.horizontalAccuracy <= 30 ? (zh ? "卫星信号中" : "GPS medium") : (zh ? "手机卫星信号弱" : "GPS weak")))
         if Date().timeIntervalSince(cameraFetchAt) > 120 {
             cameraFetchAt = Date()
             let q = "[out:json][timeout:15];(node[\"highway\"=\"speed_camera\"];node[\"highway\"=\"traffic_signals\"];node[\"amenity\"=\"parking\"];node[\"highway\"=\"services\"];)(around:8000,\(raw.coordinate.latitude),\(raw.coordinate.longitude));out body 200;"
@@ -611,7 +613,7 @@ struct MapTapView: UIViewRepresentable {
             context.coordinator.lastRecenterID = recenterID
             if navigating {
                 let center = map.userLocation.coordinate
-                if center.latitude != 0 || center.longitude != 0 { map.setCamera(MKMapCamera(lookingAtCenter: center, fromDistance: 800, pitch: 45, heading: map.camera.heading), animated: true) }
+                if center.latitude != 0 || center.longitude != 0 { map.setCamera(MKMapCamera(lookingAtCenter: center, fromDistance: 600, pitch: 60, heading: map.camera.heading), animated: true) }
                 map.setUserTrackingMode(.followWithHeading, animated: true)
             }
         }
@@ -626,7 +628,7 @@ struct MapTapView: UIViewRepresentable {
             context.coordinator.lastNavigating = navigating
             if navigating {
                 let center = map.userLocation.coordinate
-                if center.latitude != 0 || center.longitude != 0 { map.setCamera(MKMapCamera(lookingAtCenter: center, fromDistance: 800, pitch: 45, heading: map.camera.heading), animated: true) }
+                if center.latitude != 0 || center.longitude != 0 { map.setCamera(MKMapCamera(lookingAtCenter: center, fromDistance: 600, pitch: 60, heading: map.camera.heading), animated: true) }
                 map.setUserTrackingMode(.followWithHeading, animated: true)
             } else {
                 map.setUserTrackingMode(.none, animated: true)
@@ -634,7 +636,7 @@ struct MapTapView: UIViewRepresentable {
         }
         let old = map.annotations.filter { !($0 is MKUserLocation) }
         let wanted = (pin != nil ? 1 : 0) + (navigating ? cameraPoints.count : 0)
-        if old.count != wanted {
+        if true {
             map.removeAnnotations(old)
             if let pin = pin { let a = MKPointAnnotation(); a.coordinate = pin.coordinate; a.title = "pin"; map.addAnnotation(a) }
             if navigating { for c in cameraPoints { let a = MKPointAnnotation(); a.coordinate = gcj02Coordinate(CLLocationCoordinate2D(latitude: c.0, longitude: c.1)); a.title = (c.2 == "light" || c.2 == "parking" || c.2 == "services") ? c.2 : "camera"; map.addAnnotation(a) } }
@@ -649,7 +651,12 @@ struct MapTapView: UIViewRepresentable {
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) { parent.onMove() }
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer { let r = MKPolylineRenderer(overlay: overlay); if overlay is TrackCasingPolyline { r.strokeColor = UIColor.white.withAlphaComponent(0.92); r.lineWidth = 9 } else if overlay is TrackPolyline { r.strokeColor = .systemGreen; r.lineWidth = 5 } else if overlay is RouteCasingPolyline { r.strokeColor = .systemBlue; r.lineWidth = 13 } else if overlay is NavigationRoutePolyline { r.strokeColor = parent.navigating ? .systemGreen : .systemBlue; r.lineWidth = parent.navigating ? 9 : 5 } else { r.strokeColor = .systemBlue; r.lineWidth = 5 }; r.lineCap = .round; r.lineJoin = .round; return r }
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
-            if annotation is MKUserLocation { return nil }
+            if annotation is MKUserLocation {
+                if !parent.navigating { return nil }
+                let id = "navarrow"; var v = mapView.dequeueReusableAnnotationView(withIdentifier: id)
+                if v == nil { v = MKAnnotationView(annotation: annotation, reuseIdentifier: id); v?.frame = CGRect(x: 0, y: 0, width: 44, height: 44); v?.layer.cornerRadius = 22; v?.backgroundColor = .systemBlue; v?.layer.borderWidth = 3; v?.layer.borderColor = UIColor.white.cgColor; let iv = UIImageView(frame: CGRect(x: 9, y: 9, width: 26, height: 26)); iv.image = UIImage(systemName: "location.north.fill"); iv.tintColor = .white; iv.contentMode = .scaleAspectFit; v?.addSubview(iv) }
+                v?.annotation = annotation; v?.displayPriority = .required; return v
+            }
             if annotation.title == "light" || annotation.title == "camera" || annotation.title == "parking" || annotation.title == "services" {
                 let id = "camlight"; var v = mapView.dequeueReusableAnnotationView(withIdentifier: id)
                 if v == nil { v = MKAnnotationView(annotation: annotation, reuseIdentifier: id); v?.frame = CGRect(x: 0, y: 0, width: 34, height: 34); v?.layer.cornerRadius = 17; v?.layer.borderWidth = 2.5; v?.layer.borderColor = UIColor.white.cgColor; let iv = UIImageView(frame: CGRect(x: 6, y: 6, width: 22, height: 22)); iv.tintColor = .white; iv.contentMode = .scaleAspectFit; iv.tag = 7; v?.addSubview(iv) }
@@ -927,11 +934,13 @@ struct MapPageView: View {
                     .gesture(DragGesture(minimumDistance: 4)
                         .onChanged { value in
                             if mapLandscape { return }
+                            let startH: CGFloat = searchFocused ? 600 : [104, 450, 700][min(2, max(0, sheetLevel))]
+                            sheetDragHeight = min(720, max(104, startH - value.translation.height))
                         }
                         .onEnded { value in
                             if mapLandscape {
                                 withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
-                                    if value.translation.width > 45 || value.translation.height < -35 { sheetLevel = min(2, sheetLevel + 1) }
+                                    if value.translation.width > 45 || value.translation.height < -35 { sheetLevel = 2 }
                                     else if value.translation.width < -45 || value.translation.height > 45 { sheetLevel = max(0, sheetLevel - 1); searchFocused = false }
                                 }
                                 return
@@ -1227,7 +1236,7 @@ struct MapPageView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: mapLandscape ? (sheetLevel == 0 && !searchFocused ? .bottomLeading : .leading) : .bottom)
             }
             .padding(.horizontal, 12).padding(.top, mapLandscape ? 8 : 10).padding(.bottom, mapLandscape ? 8 : 12)
-            .animation(nil, value: sheetLevel)
+            .animation(.spring(response: 0.65, dampingFraction: 0.9), value: sheetLevel)
             .onChange(of: searchFocused) { focused in if focused { sheetLevel = 2; showHistory = true } else { showHistory = false } }
             .onChange(of: query) { _ in if searchFocused { searchLive() } }
             .confirmationDialog(zh ? "置顶地点" : "Pinned place", isPresented: Binding(get: { unpinTarget != 0 }, set: { if !$0 { unpinTarget = 0 } })) {
@@ -1389,6 +1398,7 @@ struct MapPageView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: mapLandscape ? .leading : .bottom)
                 .padding(.horizontal, 8).padding(.top, mapLandscape ? 8 : 0).padding(.bottom, 8)
                 .transition(.move(edge: mapLandscape ? .leading : .bottom).combined(with: .opacity))
+                .gesture(DragGesture(minimumDistance: 30).onEnded { value in if value.translation.height > 80 || value.translation.width < -80 { selectedPlace = nil; markedDetail = false } })
             }
             if showAddToPlace, let item = selectedPlace, !navManager.navigating && !navManager.arrived {
                 ZStack(alignment: .bottomTrailing) {
@@ -1959,6 +1969,7 @@ struct MapPageView: View {
                             }
                         }
                         Spacer()
+                        if !navManager.gpsText.isEmpty { Text(navManager.gpsText).font(.caption.bold()).foregroundColor(navManager.gpsText.contains("弱") ? .red : .green) }
                     }
                     .padding(.horizontal, navCompact ? 16 : 22).padding(.vertical, navCompact ? 10 : 20)
                     .background(RoundedRectangle(cornerRadius: navCompact ? 24 : 32).fill(Color.black.opacity(0.92)))
@@ -1988,10 +1999,10 @@ struct MapPageView: View {
                     HStack(alignment: .bottom) {
                         VStack(spacing: navCompact ? 6 : 10) {
                             VStack(spacing: 0) {
-                                Text("\(Int(navManager.currentSpeedKmh.rounded()))").font(.system(size: navCompact ? 20 : 27, weight: .bold)).foregroundColor(.white).lineLimit(1).minimumScaleFactor(0.7)
+                                Text("\(Int(navManager.currentSpeedKmh.rounded()))").font(.system(size: navCompact ? 26 : 36, weight: .bold)).foregroundColor(.white).lineLimit(1).minimumScaleFactor(0.7)
                                 Text("km/h").font(.caption2).foregroundColor(Color.white.opacity(0.75))
                             }
-                            .frame(width: navCompact ? 54 : 72, height: navCompact ? 54 : 72)
+                            .frame(width: navCompact ? 68 : 92, height: navCompact ? 68 : 92)
                             .background(Circle().fill(Color(red: 0.16, green: 0.25, blue: 0.36).opacity(0.88)))
                             .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1))
                             Button { navRecenterID += 1 } label: { Image(systemName: "location.north.fill").font(.system(size: navCompact ? 22 : 30, weight: .bold)).foregroundColor(Color(red: 0.35, green: 0.85, blue: 1)).frame(width: navCompact ? 48 : 64, height: navCompact ? 48 : 64).background(Circle().fill(Color(red: 0.16, green: 0.25, blue: 0.36).opacity(0.88))).overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1)) }
@@ -8316,7 +8327,7 @@ struct CV7: View {
         let idx = Int((age / synodic * 8).rounded()) % 8
         return (fmt(rise), fmt(rise + 745), lang.lang == .zh ? namesZh[idx] : namesEn[idx])
     }
-    func fq7() { guard let url = URL(string: NCVault.s(16316)) else { return }; URLSession.shared.dataTask(with: url) { data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }; var items: [String] = []; for i in 1...20 { if let it = obj["No\(i)"] as? [String: Any], let loc = it["location"] as? String, let mag = it["magnitude"] as? String, let time = it["time"] as? String { items.append("\(loc)  \(mag)级\n\(time)") } }; DispatchQueue.main.async { quakeItems = items; if quakeAlert, compass.latitude != 0, let first = obj["No1"] as? [String: Any], let la = Double(first["latitude"] as? String ?? ""), let lo = Double(first["longitude"] as? String ?? ""), let loc = first["location"] as? String, let mag = first["magnitude"] as? String { let dLat = (la - compass.latitude) * 111; let dLon = (lo - compass.longitude) * 96; let dist = Int((dLat*dLat + dLon*dLon).squareRoot()); if dist < 1000 { quakeCountdown = max(0, Int(Double(dist) / 3.5)); quakeAlertText = "\(loc) \(mag)级 距你\(dist)公里"; UserDefaults.standard.set(quakeAlertText, forKey: "quake.island"); UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + Double(quakeCountdown), forKey: "quake.end"); UserDefaults.standard.removeObject(forKey: "quake.alerted"); showQuakeAlert = true; CM7.shared.pushIsland(force: true); MapNavigationManager.shared.stopSpeakingForQuake() } } }; if let u2 = URL(string: NCVault.s(16317)) { URLSession.shared.dataTask(with: u2) { d2, _, _ in guard let d2 = d2, let o2 = try? JSONSerialization.jsonObject(with: d2) as? [String: Any], let feats = o2["features"] as? [[String: Any]] else { return }; var extra: [String] = []; for f in feats.prefix(10) { if let props = f["properties"] as? [String: Any], let place = props["place"] as? String, let mag = props["mag"] as? Double { extra.append("\(place)  \(mag)级") } }; DispatchQueue.main.async { quakeItems = items + extra; UserDefaults.standard.set(quakeItems, forKey: "quakeHistory") } }.resume() } }.resume() }
+    func fq7() { guard let url = URL(string: NCVault.s(16316)) else { return }; URLSession.shared.dataTask(with: url) { data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }; var items: [String] = []; for i in 1...20 { if let it = obj["No\(i)"] as? [String: Any], let loc = it["location"] as? String, let mag = it["magnitude"] as? String, let time = it["time"] as? String { items.append("\(loc)  \(mag)级\n\(time)") } }; DispatchQueue.main.async { quakeItems = items; if quakeAlert, compass.latitude != 0, let first = obj["No1"] as? [String: Any], let la = Double(first["latitude"] as? String ?? ""), let lo = Double(first["longitude"] as? String ?? ""), let loc = first["location"] as? String, let mag = first["magnitude"] as? String { let dLat = (la - compass.latitude) * 111; let dLon = (lo - compass.longitude) * 96; let dist = Int((dLat*dLat + dLon*dLon).squareRoot()); if dist < 1000, (UserDefaults.standard.string(forKey: "quake.island") ?? "") != "\(loc) \(mag)级 距你\(dist)公里" { QuakeSound.shared.stop(); quakeCountdown = max(0, Int(Double(dist) / 3.5)); quakeAlertText = "\(loc) \(mag)级 距你\(dist)公里"; UserDefaults.standard.set(quakeAlertText, forKey: "quake.island"); UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + Double(quakeCountdown), forKey: "quake.end"); UserDefaults.standard.removeObject(forKey: "quake.alerted"); showQuakeAlert = true; CM7.shared.pushIsland(force: true); MapNavigationManager.shared.stopSpeakingForQuake() } } }; if let u2 = URL(string: NCVault.s(16317)) { URLSession.shared.dataTask(with: u2) { d2, _, _ in guard let d2 = d2, let o2 = try? JSONSerialization.jsonObject(with: d2) as? [String: Any], let feats = o2["features"] as? [[String: Any]] else { return }; var extra: [String] = []; for f in feats.prefix(10) { if let props = f["properties"] as? [String: Any], let place = props["place"] as? String, let mag = props["mag"] as? Double { extra.append("\(place)  \(mag)级") } }; DispatchQueue.main.async { quakeItems = items + extra; UserDefaults.standard.set(quakeItems, forKey: "quakeHistory") } }.resume() } }.resume() }
     private var wt7: String { lang.lang == .zh ? compass.weatherText : compass.weatherText.replacingOccurrences(of: "多云", with: "Cloudy") }
     private var wd7: String { let base = lang.lang == .zh ? compass.weatherDetail : compass.weatherDetail.replacingOccurrences(of: "湿度", with: "Humidity").replacingOccurrences(of: "降水量", with: "Rain"); let aqi = compass.aqi >= 0 ? (lang.lang == .zh ? "\n空气质量 \(Int(compass.aqi.rounded()))" : "\nAQI \(Int(compass.aqi.rounded()))") : ""; let uv = compass.uvIndex >= 0 ? (lang.lang == .zh ? "\n紫外线 \(Int(compass.uvIndex.rounded()))" : "\nUV \(Int(compass.uvIndex.rounded()))") : ""; let feels = compass.feelsLike > -900 ? (lang.lang == .zh ? "\n体感温度 \(Int(compass.feelsLike.rounded()))°" : "\nFeels like \(Int(compass.feelsLike.rounded()))°") : ""; let vis = compass.visibilityKm >= 0 ? (lang.lang == .zh ? "\n能见度 \(String(format: "%.1f", compass.visibilityKm))公里" : "\nVisibility \(String(format: "%.1f", compass.visibilityKm)) km") : ""; return base + aqi + uv + feels + vis }
     private var direction: String {
@@ -8336,12 +8347,12 @@ struct CV7: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         Text(lang.lang == .zh ? "模拟" : "Test").font(.system(size: 15, weight: .semibold)).opacity(0)
-                        Text(lang.lang == .zh ? "地震预警" : "Quake Alert").font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+                        Text(lang.lang == .zh ? "地震预警" : "Quake Alert").font(.system(size: 15, weight: .semibold)).foregroundColor(.white).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                         Spacer()
                         Toggle("", isOn: Binding(get: { quakeAlert }, set: { value in if value { quakeAlert = true } else { showQuakeOffWarning = true } })).labelsHidden().tint(.red).scaleEffect(1.0)
                     }
                     HStack(spacing: 6) {
-                        Button(lang.lang == .zh ? "模拟" : "Test") { quakeCountdown = 20; UserDefaults.standard.set("四川雅安 5.3级 距你320公里", forKey: "quake.island"); UserDefaults.standard.set(20, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + 20, forKey: "quake.end"); UserDefaults.standard.removeObject(forKey: "quake.alerted"); showQuakeAlert = true; CM7.shared.pushIsland(force: true); MapNavigationManager.shared.stopSpeakingForQuake(); for i in 1...20 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i)) { guard showQuakeAlert else { return }; quakeCountdown = 20 - i; UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play(); CM7.shared.pushIsland(force: true) } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlaySystemSound(4095); AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error); UIImpactFeedbackGenerator(style: .heavy).impactOccurred() } }; quakeAlertText = "四川雅安 5.3级 距你320公里 \(quakeCountdown)秒后到达 请远离玻璃和高处物品" }.font(.system(size: 15, weight: .semibold)).foregroundColor(.yellow).offset(x: -6)
+                        Button(lang.lang == .zh ? "模拟" : "Test") { QuakeSound.shared.stop(); quakeCountdown = 20; UserDefaults.standard.set("四川雅安 5.3级 距你320公里", forKey: "quake.island"); UserDefaults.standard.set(20, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + 20, forKey: "quake.end"); UserDefaults.standard.removeObject(forKey: "quake.alerted"); showQuakeAlert = true; CM7.shared.pushIsland(force: true); MapNavigationManager.shared.stopSpeakingForQuake(); for i in 1...20 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i)) { guard showQuakeAlert else { return }; quakeCountdown = 20 - i; UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play(); CM7.shared.pushIsland(force: true) } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlaySystemSound(4095); AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error); UIImpactFeedbackGenerator(style: .heavy).impactOccurred() } }; quakeAlertText = "四川雅安 5.3级 距你320公里 \(quakeCountdown)秒后到达 请远离玻璃和高处物品" }.font(.system(size: 15, weight: .semibold)).foregroundColor(.yellow).offset(x: -6)
                         Button { showQuakes = true; fq7() } label: {
                             HStack(spacing: 8) {
                                 Text(lang.lang == .zh ? "地震信息" : "Quakes").font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
@@ -8928,11 +8939,6 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 8) { HStack { Text(lang.lang == .zh ? "显示开关" : "Display"); Spacer(); Toggle("", isOn: Binding(get: { lockScreen }, set: { v in lockScreen = v; dynamicIsland = v; toggleDynamicIsland(v) })).labelsHidden().tint(.black) }; Text(lang.lang == .zh ? "支持灵动岛和锁屏实时活动" : "Supports Dynamic Island and Lock Screen Live Activity").foregroundColor(.gray) }.padding().background(RoundedRectangle(cornerRadius: 20).fill(Color.white))
                 Text(lang.lang == .zh ? "灵动岛和锁屏显示" : "Lock Screen Content").foregroundColor(.gray)
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack { Text(lang.lang == .zh ? "指南针显示" : "Show Compass"); Spacer(); Toggle("", isOn: Binding(get: { lockCompass }, set: { lockCompass = $0; CM7.shared.pushIsland() })).labelsHidden().tint(.black) }
-                    Divider()
-                    Divider()
-                    HStack { Text(lang.lang == .zh ? "速度显示" : "Show Speed"); Spacer(); Toggle("", isOn: Binding(get: { lockSpeed }, set: { lockSpeed = $0; CM7.shared.pushIsland() })).labelsHidden().tint(.black) }
-                    Divider()
                     HStack { Text(lang.lang == .zh ? "海拔显示" : "Show Altitude"); Spacer(); Toggle("", isOn: Binding(get: { lockAltitude }, set: { lockAltitude = $0; CM7.shared.pushIsland() })).labelsHidden().tint(.black) }
                     Divider()
                     HStack { Text(lang.lang == .zh ? "气压显示" : "Show Pressure"); Spacer(); Toggle("", isOn: Binding(get: { lockPressure }, set: { lockPressure = $0; CM7.shared.pushIsland() })).labelsHidden().tint(.black) }

@@ -42,6 +42,8 @@ final class MapTrackRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
     private let manager = CLLocationManager()
     private var timer: Timer?
     private var startedAt = UserDefaults.standard.double(forKey: "mapTrackStartedAt")
+    private var awaitingFreshFix = false
+    private var freshFixDeadline = 0.0
     override init() {
         super.init()
         manager.delegate = self
@@ -64,7 +66,7 @@ final class MapTrackRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
             let a = CLLocation(latitude: points[i - 1][0], longitude: points[i - 1][1])
             let b = CLLocation(latitude: points[i][0], longitude: points[i][1])
             let d = a.distance(from: b)
-            if points[i][2] - points[i - 1][2] <= 600 && d <= 1000 { total += d }
+            if points[i][0] != 0 && points[i - 1][0] != 0 && points[i][2] - points[i - 1][2] <= 600 && d <= 1000 { total += d }
         }
         return total
     }
@@ -72,8 +74,9 @@ final class MapTrackRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         var result: [[CLLocationCoordinate2D]] = []
         var current: [CLLocationCoordinate2D] = []
         for i in points.indices {
+            if points[i][0] == 0 { if current.count > 1 { result.append(current) }; current = []; continue }
             let coordinate = CLLocationCoordinate2D(latitude: points[i][0], longitude: points[i][1])
-            if i > 0 {
+            if i > 0 && points[i - 1][0] != 0 {
                 let previous = CLLocation(latitude: points[i - 1][0], longitude: points[i - 1][1])
                 let gap = points[i][2] - points[i - 1][2]
                 let jump = previous.distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
@@ -92,9 +95,11 @@ final class MapTrackRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         manager.requestAlwaysAuthorization()
         recording = true
         startedAt = Date().timeIntervalSince1970 - Double(elapsed)
+        awaitingFreshFix = true
+        freshFixDeadline = Date().timeIntervalSince1970 + 10
+        if let last = points.last, last[0] != 0 { points.append([0, 0, Date().timeIntervalSince1970]) }
         manager.startUpdatingLocation()
         startTimer()
-        if let location = manager.location { add(location, force: true) }
         save()
     }
     func stop() {
@@ -119,9 +124,14 @@ final class MapTrackRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
         }
     }
     private func add(_ location: CLLocation, force: Bool = false) {
-        guard recording, location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 100, abs(location.timestamp.timeIntervalSinceNow) < (force ? 120 : 30) else { return }
+        guard recording, location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 100, abs(location.timestamp.timeIntervalSinceNow) < 30 else { return }
+        if awaitingFreshFix {
+            let fresh = Date().timeIntervalSince(location.timestamp) < 5 && location.horizontalAccuracy <= 65
+            if !fresh && Date().timeIntervalSince1970 < freshFixDeadline { return }
+            awaitingFreshFix = false
+        }
         let timestamp = location.timestamp.timeIntervalSince1970
-        if let last = points.last {
+        if let last = points.last, last[0] != 0 {
             if timestamp <= last[2] { return }
             let previous = CLLocation(latitude: last[0], longitude: last[1])
             if !force && previous.distance(from: location) < 3 { return }
@@ -150,6 +160,37 @@ final class MapTrackRecorder: NSObject, ObservableObject, CLLocationManagerDeleg
 final class RouteCasingPolyline: MKPolyline {}
 final class NavigationRoutePolyline: MKPolyline {}
 
+func gcj02Coordinate(_ coordinate: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
+    let lat = coordinate.latitude, lon = coordinate.longitude
+    if lon < 72.004 || lon > 137.8347 || lat < 0.8293 || lat > 55.8271 { return coordinate }
+    let a = 6378245.0, ee = 0.00669342162296594323
+    func transformLat(_ x: Double, _ y: Double) -> Double {
+        var ret = -100 + 2 * x + 3 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * sqrt(abs(x))
+        ret += (20 * sin(6 * x * Double.pi) + 20 * sin(2 * x * Double.pi)) * 2 / 3
+        ret += (20 * sin(y * Double.pi) + 40 * sin(y / 3 * Double.pi)) * 2 / 3
+        ret += (160 * sin(y / 12 * Double.pi) + 320 * sin(y * Double.pi / 30)) * 2 / 3
+        return ret
+    }
+    func transformLon(_ x: Double, _ y: Double) -> Double {
+        var ret = 300 + x + 2 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * sqrt(abs(x))
+        ret += (20 * sin(6 * x * Double.pi) + 20 * sin(2 * x * Double.pi)) * 2 / 3
+        ret += (20 * sin(x * Double.pi) + 40 * sin(x / 3 * Double.pi)) * 2 / 3
+        ret += (150 * sin(x / 12 * Double.pi) + 300 * sin(x / 30 * Double.pi)) * 2 / 3
+        return ret
+    }
+    var dLat = transformLat(lon - 105, lat - 35)
+    var dLon = transformLon(lon - 105, lat - 35)
+    let radLat = lat / 180 * Double.pi
+    var magic = sin(radLat); magic = 1 - ee * magic * magic
+    let sqrtMagic = sqrt(magic)
+    dLat = (dLat * 180) / ((a * (1 - ee)) / (magic * sqrtMagic) * Double.pi)
+    dLon = (dLon * 180) / (a / sqrtMagic * cos(radLat) * Double.pi)
+    return CLLocationCoordinate2D(latitude: lat + dLat, longitude: lon + dLon)
+}
+func gcj02Location(_ location: CLLocation) -> CLLocation {
+    CLLocation(coordinate: gcj02Coordinate(location.coordinate), altitude: location.altitude, horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy, course: location.course, speed: location.speed, timestamp: location.timestamp)
+}
+
 final class MapNavigationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     static let shared = MapNavigationManager()
     @Published var navigating = false
@@ -172,10 +213,14 @@ final class MapNavigationManager: NSObject, ObservableObject, CLLocationManagerD
     private var transport = 0
     private var zh = true
     private var calculating = false
+    private var calculateGeneration = 0
+    private var calculateRetries = 0
     private var awaitingStartFix = false
     private var tripPoints: [[Double]] = []
     private var tripStartedAt = 0.0
     private var tripDistance = 0.0
+    private var tripMaxSpeedKmh = 0.0
+    private var tripStartName = ""
     private var lastReroute = Date.distantPast
     private var routeCoordinates: [CLLocationCoordinate2D] = []
     private var routeCumulative: [Double] = []
@@ -228,9 +273,14 @@ final class MapNavigationManager: NSObject, ObservableObject, CLLocationManagerD
         currentSpeedKmh = CM7.shared.speedKmh
         headingDegrees = CM7.shared.heading
         navigating = true
+        calculating = false
+        calculateGeneration += 1
+        calculateRetries = 0
         tripPoints = []
         tripStartedAt = Date().timeIntervalSince1970
         tripDistance = 0
+        tripMaxSpeedKmh = 0
+        tripStartName = ""
         route = nil
         steps = []
         stepIndex = 0
@@ -266,15 +316,20 @@ final class MapNavigationManager: NSObject, ObservableObject, CLLocationManagerD
         let duration = max(0, Int(Date().timeIntervalSince1970 - tripStartedAt))
         let pointsText = tripPoints.map { String(format: "%.6f,%.6f", $0[0], $0[1]) }.joined(separator: ";")
         let name = destinationName.replacingOccurrences(of: "|", with: " ")
-        let record = "\(Int(tripStartedAt))|\(name)|\(Int(tripDistance))|\(duration)|\(pointsText)"
+        let startName = tripStartName.replacingOccurrences(of: "|", with: " ")
+        let record = "\(Int(tripStartedAt))|\(name)|\(Int(tripDistance))|\(duration)|\(startName)|\(Int(tripMaxSpeedKmh.rounded()))|\(pointsText)"
         var records = UserDefaults.standard.stringArray(forKey: "mapTripRecords") ?? []
         records.insert(record, at: 0)
         if records.count > 50 { records = Array(records.prefix(50)) }
         UserDefaults.standard.set(records, forKey: "mapTripRecords")
         tripPoints = []
         tripDistance = 0
+        tripMaxSpeedKmh = 0
+        tripStartName = ""
     }
     func stop() {
+        calculating = false
+        calculateGeneration += 1
         saveTripRecord()
         awaitingStartFix = false
         navigating = false
@@ -301,16 +356,33 @@ final class MapNavigationManager: NSObject, ObservableObject, CLLocationManagerD
     private func calculate(from current: CLLocation, announce: Bool) {
         guard let destination = destination, !calculating else { return }
         calculating = true
+        calculateGeneration += 1
+        let generation = calculateGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self = self, self.navigating, self.calculating, self.calculateGeneration == generation else { return }
+            self.calculating = false
+            if self.calculateRetries < 2 {
+                self.calculateRetries += 1
+                self.instruction = self.zh ? "正在重新规划路线…" : "Replanning route…"
+                self.calculate(from: self.manager.location ?? current, announce: announce)
+            } else {
+                self.errorText = self.zh ? "路线规划超时，请检查网络后重新导航" : "Route planning timed out. Check network and retry."
+                self.instruction = self.errorText
+                self.navigating = false
+                self.pushNavIsland(force: true)
+            }
+        }
         let request = MKDirections.Request()
-        request.source = MKMapItem(placemark: MKPlacemark(coordinate: current.coordinate))
+        request.source = MKMapItem(placemark: MKPlacemark(coordinate: gcj02Coordinate(current.coordinate)))
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: destination))
         request.transportType = transport == 0 ? .automobile : .walking
         request.requestsAlternateRoutes = false
         MKDirections(request: request).calculate { [weak self] response, _ in
             DispatchQueue.main.async {
-                guard let self = self else { return }
+                guard let self = self, self.calculateGeneration == generation else { return }
                 self.calculating = false
                 if let newRoute = response?.routes.first {
+                    self.calculateRetries = 0
                     self.route = newRoute
                     self.steps = newRoute.steps.filter { !$0.instructions.isEmpty }
                     self.stepIndex = 0
@@ -321,11 +393,18 @@ final class MapNavigationManager: NSObject, ObservableObject, CLLocationManagerD
                     self.prepareRouteCoordinates(newRoute)
                     self.pushNavIsland(force: true)
                     if announce { self.speak((self.zh ? "开始导航，" : "Starting navigation. ") + self.instruction) }
+                } else if self.calculateRetries < 2 {
+                    self.calculateRetries += 1
+                    self.instruction = self.zh ? "正在重新规划路线…" : "Replanning route…"
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                        guard let self = self, self.navigating else { return }
+                        self.calculate(from: self.manager.location ?? current, announce: announce)
+                    }
                 } else {
                     self.errorText = self.zh ? "没找到导航路线，换个地点试试" : "No navigation route found."
                     if self.route == nil {
+                        self.instruction = self.errorText
                         self.navigating = false
-                        self.instruction = ""
                         self.pushNavIsland(force: true)
                     }
                 }
@@ -368,8 +447,20 @@ final class MapNavigationManager: NSObject, ObservableObject, CLLocationManagerD
         headingDegrees = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
     }
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard navigating, let location = locations.last, location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 65, let destination = destination else { return }
+        guard navigating, let rawLocation = locations.last, rawLocation.horizontalAccuracy >= 0, rawLocation.horizontalAccuracy <= 65, let destination = destination else { return }
+        let location = gcj02Location(rawLocation)
         currentSpeedKmh = location.speed >= 0 ? location.speed * 3.6 : 0
+        if currentSpeedKmh > tripMaxSpeedKmh && currentSpeedKmh <= 250 { tripMaxSpeedKmh = currentSpeedKmh }
+        if tripStartName.isEmpty {
+            tripStartName = zh ? "出发地" : "Start"
+            CLGeocoder().reverseGeocodeLocation(location) { [weak self] placemarks, _ in
+                guard let self = self, let pm = placemarks?.first else { return }
+                let parts = [pm.locality, pm.subLocality, pm.name].compactMap { $0 }.filter { !$0.isEmpty }
+                var seen: [String] = []
+                for part in parts where !seen.contains(part) { seen.append(part) }
+                if !seen.isEmpty { self.tripStartName = seen.joined() }
+            }
+        }
         if let last = tripPoints.last {
             let prev = CLLocation(latitude: last[0], longitude: last[1])
             let step = prev.distance(from: location)
@@ -674,6 +765,8 @@ struct MapPageView: View {
     @State private var navOverviewID = 0
     @State private var showNavPanel = false
     @State private var sheetLevel = 0
+    @State private var sheetDragHeight: CGFloat? = nil
+    @State private var sheetDragStartHeight: CGFloat = 104
     @FocusState private var searchFocused: Bool
     @ObservedObject private var compass = CM7.shared
     @State private var homePlace = UserDefaults.standard.string(forKey: "mapHomePlace") ?? ""
@@ -704,6 +797,12 @@ struct MapPageView: View {
     @State private var nameText = ""
     @State private var nameAction = 0
     @State private var showGuideDetail = false
+    @State private var guideDragHeight: CGFloat? = nil
+    @State private var guideDragStartHeight: CGFloat = 560
+    @State private var guideSheetHeight: CGFloat = 560
+    @State private var guideDragWidth: CGFloat? = nil
+    @State private var guideDragStartWidth: CGFloat = 410
+    @State private var guideSheetWidth: CGFloat = 410
     @State private var guideDetailKey = ""
     @State private var showNewGuide = false
     @State private var newGuideName = ""
@@ -730,7 +829,7 @@ struct MapPageView: View {
     private var mapLandscape: Bool { verticalSizeClass == .compact }
     var body: some View {
         ZStack(alignment: .top) {
-            MapTapView(region: $region, pin: $pin, moveID: moveID, onMark: { c in showHistory = false; movePinMode = false; markPin(c, openDetail: true) }, onClear: { c in if movePinMode { movePinMode = false; markPin(c, openDetail: true) } else if selectedPlace == nil { showHistory = false; sheetLevel = 0; clearPin() } }, onMove: { if showHistory { showHistory = false } }, mapMode: mapMode, route: navManager.route ?? route, trackSegments: trackRecorder.segments, tripPreview: tripPreview, navigating: navManager.navigating, recenterID: navRecenterID, overviewID: navOverviewID)
+            MapTapView(region: $region, pin: $pin, moveID: moveID, onMark: { c in showHistory = false; movePinMode = false; markPin(c, openDetail: true) }, onClear: { c in if movePinMode { movePinMode = false; markPin(c, openDetail: true) } else if selectedPlace == nil { showHistory = false; sheetLevel = 0; clearPin() } }, onMove: { if showHistory { showHistory = false } }, mapMode: mapMode, route: navManager.route ?? route, trackSegments: trackRecorder.segments.map { $0.map { gcj02Coordinate($0) } }, tripPreview: tripPreview, navigating: navManager.navigating, recenterID: navRecenterID, overviewID: navOverviewID)
             .ignoresSafeArea()
             if !navManager.navigating && !navManager.arrived && selectedPlace == nil {
             VStack(spacing: 12) {
@@ -756,14 +855,31 @@ struct MapPageView: View {
                         .overlay(Capsule().stroke(Color.white.opacity(0.55), lineWidth: 1))
                     }
                     .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 12).onEnded { value in
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
-                            if value.translation.height < -35 || (mapLandscape && value.translation.width > 45) { sheetLevel = min(2, sheetLevel + 1) }
-                            else if mapLandscape && value.translation.width < -45 { sheetLevel = max(0, sheetLevel - 1); searchFocused = false }
-                            else if value.translation.height > 45 { sheetLevel = max(0, sheetLevel - 1); searchFocused = false }
+                    .gesture(DragGesture(minimumDistance: 4)
+                        .onChanged { value in
+                            if mapLandscape { return }
+                            if sheetDragHeight == nil { sheetDragStartHeight = searchFocused ? 600 : [104, 450, 700][sheetLevel] }
+                            sheetDragHeight = min(720, max(104, sheetDragStartHeight - value.translation.height))
                         }
-                    })
-                    if sheetLevel > 0 || searchFocused {
+                        .onEnded { value in
+                            if mapLandscape {
+                                withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                                    if value.translation.width > 45 || value.translation.height < -35 { sheetLevel = min(2, sheetLevel + 1) }
+                                    else if value.translation.width < -45 || value.translation.height > 45 { sheetLevel = max(0, sheetLevel - 1); searchFocused = false }
+                                }
+                                return
+                            }
+                            let predicted = min(720, max(104, sheetDragStartHeight - value.predictedEndTranslation.height))
+                            let heights: [CGFloat] = [104, 450, 700]
+                            var nearest = 0
+                            for i in heights.indices where abs(heights[i] - predicted) < abs(heights[nearest] - predicted) { nearest = i }
+                            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                                sheetLevel = nearest
+                                sheetDragHeight = nil
+                                if nearest == 0 { searchFocused = false }
+                            }
+                        })
+                    if sheetLevel > 0 || searchFocused || (sheetDragHeight ?? 0) > 130 {
                         ScrollView(showsIndicators: mapLandscape) {
                             VStack(alignment: .leading, spacing: 18) {
                                 if searchFocused {
@@ -921,23 +1037,46 @@ struct MapPageView: View {
                                         }
                                         .padding(16)
                                         .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.92)))
-                                    HStack { Text(zh ? "出行记录" : "Trip records").font(.title3.bold()); Spacer(); if !tripPreview.isEmpty { Button(zh ? "关闭预览" : "Close preview") { tripPreview = [] }.foregroundColor(.blue) } }.onAppear { tripRecords = UserDefaults.standard.stringArray(forKey: "mapTripRecords") ?? [] }
+                                    HStack { Text(zh ? "出行记录" : "Trip records").font(.title3.bold()); Spacer(); if !tripPreview.isEmpty { Button(zh ? "关闭预览" : "Close preview") { tripPreview = [] }.foregroundColor(.blue) }; if !tripRecords.isEmpty { Button(zh ? "清除出行记录" : "Clear trips") { tripRecords = []; tripPreview = []; UserDefaults.standard.removeObject(forKey: "mapTripRecords") }.foregroundColor(.red) } }.onAppear { tripRecords = UserDefaults.standard.stringArray(forKey: "mapTripRecords") ?? [] }
                                     if tripRecords.isEmpty {
                                         Text(zh ? "导航结束后，走过的路线会自动记在这里" : "After navigation, your trip route is saved here").foregroundColor(.gray)
                                     } else {
-                                        VStack(spacing: 0) {
+                                        VStack(spacing: 12) {
                                             ForEach(Array(tripRecords.prefix(10).enumerated()), id: \.offset) { pair in
-                                                HStack(spacing: 12) {
-                                                    Image(systemName: "car.circle.fill").font(.system(size: 32)).foregroundColor(.blue)
-                                                    Button { viewTripRecord(pair.element) } label: { VStack(alignment: .leading, spacing: 2) { Text(tripRecordTitle(pair.element)).font(.headline).foregroundColor(.primary).lineLimit(1); Text(tripRecordSubtitle(pair.element)).font(.subheadline).foregroundColor(.gray) }; Spacer() }
-                                                    Button { tripRecords.remove(at: pair.offset); UserDefaults.standard.set(tripRecords, forKey: "mapTripRecords") } label: { Image(systemName: "trash").foregroundColor(.red).frame(width: 36, height: 36) }
+                                                let parts = tripRecordParts(pair.element)
+                                                let distKm = (Double(parts.count > 2 ? parts[2] : "0") ?? 0) / 1000
+                                                let dur = Int(parts.count > 3 ? parts[3] : "0") ?? 0
+                                                let avgSpeed = dur > 0 ? Int((distKm / (Double(dur) / 3600)).rounded()) : 0
+                                                let fuelCost = distKm / 100 * 6 * 7.5
+                                                VStack(alignment: .leading, spacing: 14) {
+                                                    HStack(alignment: .top, spacing: 12) {
+                                                        VStack(spacing: 0) {
+                                                            Circle().fill(Color.green).frame(width: 13, height: 13)
+                                                            Rectangle().fill(Color.blue).frame(width: 2, height: 26)
+                                                            Circle().fill(Color.red).frame(width: 13, height: 13)
+                                                        }.padding(.top, 4)
+                                                        VStack(alignment: .leading, spacing: 12) {
+                                                            Text(tripRecordStart(pair.element)).font(.title3).foregroundColor(.white).lineLimit(1)
+                                                            Text(tripRecordTitle(pair.element)).font(.title3).foregroundColor(.white).lineLimit(1)
+                                                        }
+                                                        Spacer()
+                                                        Button { tripRecords.remove(at: pair.offset); UserDefaults.standard.set(tripRecords, forKey: "mapTripRecords") } label: { Image(systemName: "trash").foregroundColor(.white.opacity(0.7)).frame(width: 36, height: 36) }
+                                                    }
+                                                    HStack(alignment: .top, spacing: 6) {
+                                                        tripStat(String(format: "%.1f", distKm), "km", zh ? "导航里程" : "Distance")
+                                                        tripStat(tripDurationText(dur), "", zh ? "驾驶时长" : "Duration")
+                                                        tripStat("\(avgSpeed)", "km/h", zh ? "平均速度" : "Avg speed")
+                                                        tripStat("\(tripRecordMaxSpeed(pair.element))", "km/h", zh ? "最快速度" : "Max speed")
+                                                        tripStat(String(format: "%.2f", fuelCost), zh ? "元" : "CNY", zh ? "预估油费" : "Fuel est.")
+                                                    }
+                                                    Text(tripRecordSubtitle(pair.element)).font(.caption).foregroundColor(.white.opacity(0.55))
                                                 }
-                                                .padding(.vertical, 9)
-                                                if pair.offset < min(10, tripRecords.count) - 1 { Divider().padding(.leading, 44) }
+                                                .padding(18)
+                                                .background(RoundedRectangle(cornerRadius: 24).fill(Color(red: 0.16, green: 0.20, blue: 0.30)))
+                                                .contentShape(Rectangle())
+                                                .onTapGesture { viewTripRecord(pair.element) }
                                             }
                                         }
-                                        .padding(.horizontal, 14).padding(.vertical, 6)
-                                        .background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.92)))
                                     }
                                     HStack { Text(zh ? "最近搜索" : "Recent searches").font(.title3.bold()); Spacer(); if !searchHistory.isEmpty { Button(zh ? "清空" : "Clear") { searchHistory = []; UserDefaults.standard.removeObject(forKey: "mapSearchHistory") }.foregroundColor(.red) } }
                                     if searchHistory.isEmpty {
@@ -1002,16 +1141,16 @@ struct MapPageView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(mapLandscape ? 14 : 16)
                 .frame(maxWidth: mapLandscape ? 390 : .infinity, alignment: .leading)
-                .frame(height: mapLandscape ? (sheetLevel == 0 && !searchFocused ? 104 : nil) : (searchFocused ? 600 : (sheetLevel == 2 ? 700 : (sheetLevel == 1 ? 450 : 104))), alignment: .top)
+                .frame(height: mapLandscape ? (sheetLevel == 0 && !searchFocused ? 104 : nil) : (sheetDragHeight ?? (searchFocused ? 600 : (sheetLevel == 2 ? 700 : (sheetLevel == 1 ? 450 : 104)))), alignment: .top)
                 .frame(maxHeight: mapLandscape && (sheetLevel > 0 || searchFocused) ? .infinity : nil, alignment: .top)
-                .background(RoundedRectangle(cornerRadius: 36).fill(LinearGradient(colors: [Color.white.opacity(0.88), Color(red: 0.88, green: 0.96, blue: 0.92).opacity(0.84), Color(red: 0.86, green: 0.93, blue: 1).opacity(0.80)], startPoint: .topLeading, endPoint: .bottomTrailing)))
+                .background(RoundedRectangle(cornerRadius: 36).fill(LinearGradient(colors: [Color.white.opacity(0.96), Color(red: 0.92, green: 0.97, blue: 0.95).opacity(0.95), Color(red: 0.90, green: 0.95, blue: 1).opacity(0.94)], startPoint: .topLeading, endPoint: .bottomTrailing)))
                 .clipShape(RoundedRectangle(cornerRadius: 36))
                 .compositingGroup()
                 .shadow(color: Color.black.opacity(0.14), radius: 18, x: 0, y: 6)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: mapLandscape ? (sheetLevel == 0 && !searchFocused ? .bottomLeading : .leading) : .bottom)
             }
             .padding(.horizontal, 12).padding(.top, mapLandscape ? 8 : 10).padding(.bottom, mapLandscape ? 8 : 12)
-            .animation(.spring(response: 0.32, dampingFraction: 0.88), value: sheetLevel)
+            .animation(.spring(response: 0.38, dampingFraction: 0.86), value: sheetLevel)
             .onChange(of: searchFocused) { focused in if focused { sheetLevel = 2; showHistory = true } else { showHistory = false } }
             .onChange(of: query) { _ in if searchFocused { searchLive() } }
             if !compass.weatherText.isEmpty {
@@ -1054,7 +1193,7 @@ struct MapPageView: View {
             .shadow(color: Color.black.opacity(0.14), radius: 12, x: 0, y: 4)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             .padding(.trailing, mapLandscape ? 84 : 12)
-            .padding(.bottom, mapLandscape ? 12 : (searchFocused ? 660 : (sheetLevel == 2 ? 760 : (sheetLevel == 1 ? 510 : 126))))
+            .padding(.bottom, mapLandscape ? 12 : ((sheetDragHeight ?? (searchFocused ? 600 : [104, 450, 700][sheetLevel])) + 60))
             }
             if let item = selectedPlace, !navManager.navigating && !navManager.arrived {
                 ZStack(alignment: .bottom) {
@@ -1099,7 +1238,7 @@ struct MapPageView: View {
                                 VStack(alignment: .leading, spacing: 10) {
                                     Text(zh ? "在你的指南中" : "In your guides").font(.headline).foregroundColor(.black)
                                     ForEach(guidesContaining(item), id: \.self) { key in
-                                        Button { guideDetailKey = key; guideSortByName = false; showGuideDetail = true } label: {
+                                        Button { guideDetailKey = key; guideSortByName = false; guideSheetHeight = 560; guideDragHeight = nil; guideSheetWidth = 410; guideDragWidth = nil; showGuideDetail = true } label: {
                                             HStack(spacing: 14) {
                                                 Image(systemName: key == "common" ? "star.fill" : "book.closed.fill").font(.system(size: 30)).foregroundColor(key == "common" ? .orange : .gray).frame(width: 52, height: 52).background(RoundedRectangle(cornerRadius: 14).fill(key == "common" ? Color.yellow.opacity(0.22) : Color.gray.opacity(0.12)))
                                                 VStack(alignment: .leading, spacing: 2) { Text(guideDisplayName(key)).font(.headline).foregroundColor(.black); Text(zh ? "\(guidePlaces(key).count) 个地点" : "\(guidePlaces(key).count) places").font(.subheadline).foregroundColor(.gray) }
@@ -1163,7 +1302,8 @@ struct MapPageView: View {
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 36))
                 .overlay(alignment: .top) { Capsule().fill(Color.gray.opacity(0.45)).frame(width: 52, height: 5).padding(.top, 8) }
                 .shadow(color: Color.black.opacity(0.16), radius: 20, x: 0, y: 8)
-                .frame(maxWidth: mapLandscape ? 410 : .infinity, maxHeight: mapLandscape ? .infinity : 650, alignment: .bottom)
+                .frame(width: mapLandscape ? (guideDragWidth ?? guideSheetWidth) : nil, alignment: .leading)
+                    .frame(maxWidth: mapLandscape ? nil : .infinity, maxHeight: mapLandscape ? .infinity : (guideDragHeight ?? guideSheetHeight), alignment: .bottom)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: mapLandscape ? .leading : .bottom)
                 .padding(.horizontal, 8).padding(.top, mapLandscape ? 8 : 0).padding(.bottom, 8)
                 .transition(.move(edge: mapLandscape ? .leading : .bottom).combined(with: .opacity))
@@ -1234,6 +1374,15 @@ struct MapPageView: View {
                 ZStack(alignment: .bottom) {
                     Color.black.opacity(0.10).ignoresSafeArea().onTapGesture { showGuideDetail = false }
                     ZStack(alignment: .bottom) {
+                        if (mapLandscape && (guideDragWidth ?? guideSheetWidth) < 150) || (!mapLandscape && (guideDragHeight ?? guideSheetHeight) < 150) {
+                            HStack(spacing: 12) {
+                                Button { message = guideDisplayName(guideDetailKey) + "\n" + guidePlaces(guideDetailKey).map { savedPlaceName($0) }.joined(separator: "\n"); showShare = true } label: { Image(systemName: "square.and.arrow.up").font(.headline).foregroundColor(.black).frame(width: 44, height: 44).background(Circle().fill(Color.white.opacity(0.92))) }
+                                Spacer()
+                                VStack(spacing: 1) { Text(guideDisplayName(guideDetailKey)).font(.headline).foregroundColor(.black); Text(zh ? "\(guidePlaces(guideDetailKey).count) 个地点" : "\(guidePlaces(guideDetailKey).count) places").font(.caption).foregroundColor(.gray) }
+                                Spacer()
+                                Button { showGuideDetail = false } label: { Image(systemName: "xmark").font(.headline).foregroundColor(.black).frame(width: 44, height: 44).background(Circle().fill(Color.white.opacity(0.92))) }
+                            }.padding(.horizontal, 16).padding(.bottom, 14).frame(maxHeight: .infinity, alignment: .bottom)
+                        } else {
                         ScrollView(showsIndicators: false) {
                             VStack(spacing: 14) {
                                 ZStack {
@@ -1273,10 +1422,11 @@ struct MapPageView: View {
                             }
                             .padding(.horizontal, 18).padding(.top, 24).padding(.bottom, 18)
                         }
-                        if guidePlaces(guideDetailKey).isEmpty {
+                        }
+                        if !((mapLandscape && (guideDragWidth ?? guideSheetWidth) < 150) || (!mapLandscape && (guideDragHeight ?? guideSheetHeight) < 150)) && guidePlaces(guideDetailKey).isEmpty {
                             HStack { Spacer(); Button { guideAddQuery = ""; guideAddResults = []; showGuideAdd = true } label: { Image(systemName: "plus").font(.headline.bold()).foregroundColor(.black).frame(width: 56, height: 56).background(Circle().fill(Color.white.opacity(0.92))).background(.ultraThinMaterial, in: Circle()).shadow(color: Color.black.opacity(0.16), radius: 14, x: 0, y: 5) } }
                             .padding(.horizontal, 22).padding(.bottom, 18)
-                        } else {
+                        } else if !((mapLandscape && (guideDragWidth ?? guideSheetWidth) < 150) || (!mapLandscape && (guideDragHeight ?? guideSheetHeight) < 150)) {
                             HStack(spacing: 34) {
                                 Button { guideAddQuery = ""; guideAddResults = []; showGuideAdd = true } label: { Image(systemName: "plus.square").font(.title3).foregroundColor(.black).frame(width: 44, height: 44) }
                                 Button { guideSortByName.toggle(); showToast(guideSortByName ? (zh ? "按名称排序" : "Sorted by name") : (zh ? "按添加顺序" : "Sorted by added")) } label: { Image(systemName: "arrow.up.arrow.down").font(.title3).foregroundColor(.black).frame(width: 44, height: 44) }
@@ -1294,6 +1444,31 @@ struct MapPageView: View {
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 36))
                     .overlay(alignment: .top) { Capsule().fill(Color.gray.opacity(0.45)).frame(width: 52, height: 5).padding(.top, 8) }
                     .shadow(color: Color.black.opacity(0.16), radius: 20, x: 0, y: 8)
+                    .simultaneousGesture(DragGesture(minimumDistance: 6)
+                        .onChanged { value in
+                            if mapLandscape {
+                                if guideDragWidth == nil { guideDragStartWidth = guideSheetWidth }
+                                guideDragWidth = min(560, max(86, guideDragStartWidth + value.translation.width))
+                                return
+                            }
+                            if guideDragHeight == nil { guideDragStartHeight = guideSheetHeight }
+                            guideDragHeight = min(800, max(86, guideDragStartHeight - value.translation.height))
+                        }
+                        .onEnded { value in
+                            if mapLandscape {
+                                let predictedW = min(560, max(86, guideDragStartWidth + value.predictedEndTranslation.width))
+                                let widths: [CGFloat] = [86, 340, 520]
+                                var nearestW = 0
+                                for i in widths.indices where abs(widths[i] - predictedW) < abs(widths[nearestW] - predictedW) { nearestW = i }
+                                withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) { guideSheetWidth = widths[nearestW]; guideDragWidth = nil }
+                                return
+                            }
+                            let predicted = min(800, max(86, guideDragStartHeight - value.predictedEndTranslation.height))
+                            let heights: [CGFloat] = [86, 430, 760]
+                            var nearest = 0
+                            for i in heights.indices where abs(heights[i] - predicted) < abs(heights[nearest] - predicted) { nearest = i }
+                            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) { guideSheetHeight = heights[nearest]; guideDragHeight = nil }
+                        })
                     .frame(maxWidth: mapLandscape ? 410 : .infinity, maxHeight: mapLandscape ? .infinity : 650, alignment: .bottom)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: mapLandscape ? .leading : .bottom)
                     .padding(.horizontal, 8).padding(.top, mapLandscape ? 8 : 0).padding(.bottom, 8)
@@ -1876,7 +2051,7 @@ struct MapPageView: View {
         .animation(.easeInOut(duration: 0.25), value: showNavPanel)
         .animation(.easeInOut(duration: 0.25), value: dictation.listening)
         .onDisappear { dictation.stop(finish: false) }
-        .onAppear { tripRecords = UserDefaults.standard.stringArray(forKey: "mapTripRecords") ?? []; locationManager.requestWhenInUseAuthorization(); locateMe(); DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { refreshSavedDriveTimes() } }
+        .onAppear { syncFavoritesFromCommon(); tripRecords = UserDefaults.standard.stringArray(forKey: "mapTripRecords") ?? []; locationManager.requestWhenInUseAuthorization(); locateMe(); DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { refreshSavedDriveTimes() } }
         .sheet(isPresented: $showShare) { ActivityView(items: [navManager.navigating || navManager.arrived ? String(format: zh ? "预计到达时间：%@，目的地：%@" : "Estimated arrival: %@, destination: %@", DateFormatter.localizedString(from: Date().addingTimeInterval(navManager.remainingTime), dateStyle: .none, timeStyle: .short), navManager.destinationName) : (message.isEmpty ? query : message)]) }
     }
 
@@ -1943,7 +2118,7 @@ struct MapPageView: View {
             let value = isHome ? homePlace : workPlace
             let parts = value.split(separator: "|")
             guard parts.count >= 2, let lat = Double(parts[0]), let lon = Double(parts[1]), let loc = locationManager.location else { continue }
-            let req = MKDirections.Request(); req.source = MKMapItem(placemark: MKPlacemark(coordinate: loc.coordinate)); req.destination = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon))); req.transportType = .automobile
+            let req = MKDirections.Request(); req.source = MKMapItem(placemark: MKPlacemark(coordinate: gcj02Coordinate(loc.coordinate))); req.destination = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon))); req.transportType = .automobile
             MKDirections(request: req).calculateETA { resp, _ in
                 guard let resp = resp else { return }
                 let mins = Int((resp.expectedTravelTime / 60).rounded())
@@ -1956,18 +2131,31 @@ struct MapPageView: View {
         guard let loc = locationManager.location else { message = zh ? "还没拿到你的位置" : "Location not available yet"; sheetLevel = 1; return }
         sheetLevel = 1; markPin(loc.coordinate); locateMe()
     }
-    func tripRecordParts(_ record: String) -> [String] { record.split(separator: "|", maxSplits: 4).map(String.init) }
+    func tripRecordParts(_ record: String) -> [String] { record.split(separator: "|", maxSplits: 6).map(String.init) }
+    func tripRecordStart(_ record: String) -> String { let parts = tripRecordParts(record); return parts.count >= 7 && !parts[4].isEmpty ? parts[4] : (zh ? "出发地" : "Start") }
+    func tripRecordMaxSpeed(_ record: String) -> Int { let parts = tripRecordParts(record); return parts.count >= 7 ? (Int(parts[5]) ?? 0) : 0 }
+    func tripRecordPointsText(_ record: String) -> String { let parts = tripRecordParts(record); if parts.count >= 7 { return parts[6] }; return parts.count >= 5 ? parts[4] : "" }
+    func tripDurationText(_ seconds: Int) -> String { String(format: "%02d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60) }
+    func tripStat(_ value: String, _ unit: String, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(value).font(.system(size: 19, weight: .bold)).foregroundColor(.white).lineLimit(1).minimumScaleFactor(0.7)
+                if !unit.isEmpty { Text(unit).font(.caption).foregroundColor(.white.opacity(0.6)) }
+            }
+            Text(label).font(.caption).foregroundColor(.white.opacity(0.6)).lineLimit(1).minimumScaleFactor(0.8)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
     func tripRecordTitle(_ record: String) -> String { let parts = tripRecordParts(record); return parts.count > 1 && !parts[1].isEmpty ? parts[1] : (zh ? "出行轨迹" : "Trip") }
     func tripRecordSubtitle(_ record: String) -> String {
         let parts = tripRecordParts(record)
         guard parts.count >= 4, let ts = Double(parts[0]), let dist = Double(parts[2]), let dur = Int(parts[3]) else { return "" }
         let f = DateFormatter(); f.locale = Locale(identifier: zh ? "zh_CN" : "en_US"); f.dateFormat = zh ? "M月d日 HH:mm" : "MMM d HH:mm"
-        return f.string(from: Date(timeIntervalSince1970: ts)) + String(format: zh ? " · %.1f 公里 · %d 分钟" : " · %.1f km · %d min", dist / 1000, max(1, dur / 60))
+        _ = dist; _ = dur
+        return f.string(from: Date(timeIntervalSince1970: ts))
     }
     func viewTripRecord(_ record: String) {
         let parts = tripRecordParts(record)
-        guard parts.count >= 5 else { return }
-        let coords = parts[4].split(separator: ";").compactMap { pair -> CLLocationCoordinate2D? in
+        let coords = tripRecordPointsText(record).split(separator: ";").compactMap { pair -> CLLocationCoordinate2D? in
             let xy = pair.split(separator: ",")
             guard xy.count == 2, let lat = Double(xy[0]), let lon = Double(xy[1]) else { return nil }
             return CLLocationCoordinate2D(latitude: lat, longitude: lon)
@@ -1982,7 +2170,7 @@ struct MapPageView: View {
         showToast(tripRecordSubtitle(record))
     }
     func viewTrack() {
-        let pts = trackRecorder.points
+        let pts = trackRecorder.points.filter { $0[0] != 0 }.map { [gcj02Coordinate(CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1])).latitude, gcj02Coordinate(CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1])).longitude, $0[2]] }
         guard let first = pts.first else { return }
         var minLat = first[0], maxLat = first[0], minLon = first[1], maxLon = first[1]
         for pt in pts { minLat = min(minLat, pt[0]); maxLat = max(maxLat, pt[0]); minLon = min(minLon, pt[1]); maxLon = max(maxLon, pt[1]) }
@@ -2083,7 +2271,7 @@ struct MapPageView: View {
     }
     @ViewBuilder func guideCard(key: String, icon: String, iconColor: Color, bg: Color) -> some View {
         ZStack(alignment: .topTrailing) {
-            Button { guideDetailKey = key; guideSortByName = false; showGuideDetail = true } label: {
+            Button { guideDetailKey = key; guideSortByName = false; guideSheetHeight = 560; guideDragHeight = nil; guideSheetWidth = 410; guideDragWidth = nil; showGuideDetail = true } label: {
                 VStack(alignment: .leading, spacing: 10) {
                     Image(systemName: icon).font(.system(size: 82)).foregroundColor(iconColor).shadow(color: iconColor.opacity(0.45), radius: 10, x: 0, y: 6)
                     Spacer()
@@ -2139,8 +2327,12 @@ struct MapPageView: View {
         if key.hasPrefix("custom:"), let i = Int(key.dropFirst(7)) { return customGuidePlaces(i) }
         return []
     }
+    func syncFavoritesFromCommon() {
+        favorites = commonGuide.compactMap { let parts = $0.split(separator: "|", maxSplits: 2); return parts.count >= 3 ? String(parts[2]) : nil }
+        UserDefaults.standard.set(favorites, forKey: "mapFavorites")
+    }
     func setGuidePlaces(_ key: String, _ places: [String]) {
-        if key == "common" { commonGuide = places; UserDefaults.standard.set(commonGuide, forKey: "mapCommonGuide") }
+        if key == "common" { commonGuide = places; UserDefaults.standard.set(commonGuide, forKey: "mapCommonGuide"); syncFavoritesFromCommon() }
         else if key == "my" { myGuide = places; UserDefaults.standard.set(myGuide, forKey: "mapMyGuide") }
         else if key.hasPrefix("custom:"), let i = Int(key.dropFirst(7)) { saveCustomGuide(i, name: customGuideName(i), places: places) }
     }
@@ -2205,10 +2397,10 @@ struct MapPageView: View {
     func toggleCommonGuide(_ item: MapSearchResult) {
         let saved = encodePlace(item)
         if commonGuide.contains(saved) {
-            commonGuide.removeAll { $0 == saved }; UserDefaults.standard.set(commonGuide, forKey: "mapCommonGuide")
+            commonGuide.removeAll { $0 == saved }; UserDefaults.standard.set(commonGuide, forKey: "mapCommonGuide"); syncFavoritesFromCommon()
             showToast(zh ? "已从“常用”指南移除" : "Removed from Favorites")
         } else {
-            commonGuide.insert(saved, at: 0); UserDefaults.standard.set(commonGuide, forKey: "mapCommonGuide")
+            commonGuide.insert(saved, at: 0); UserDefaults.standard.set(commonGuide, forKey: "mapCommonGuide"); syncFavoritesFromCommon()
             showToast(zh ? "已添加到“常用”指南" : "Added to Favorites")
         }
     }
@@ -2295,7 +2487,7 @@ struct MapPageView: View {
     func clearPin() { if pin != nil { pin = nil; pinPlace = ""; message = "" } }
     func locateMe() {
         if let loc = locationManager.location {
-            moveID += 1; region = MKCoordinateRegion(center: loc.coordinate, span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03))
+            moveID += 1; region = MKCoordinateRegion(center: gcj02Coordinate(loc.coordinate), span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03))
         }
     }
     func copyPin() {
@@ -7306,6 +7498,7 @@ struct IQ7: View {
         }
         .navigationTitle(t(.ipQueryTitle))
         .navigationBarTitleDisplayMode(.inline)
+        .navigationViewStyle(.stack)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) { Button { dismiss() } label: { Text(t(.done)).foregroundColor(.black).font(.body.bold()) } }
             ToolbarItemGroup(placement: .keyboard) {
@@ -7827,8 +8020,9 @@ final class CM7: NSObject, ObservableObject, CLLocationManagerDelegate { static 
     func pushIsland(force: Bool = false) {
         if #available(iOS 16.2, *), Activity<CompassAttributes>.activities.isEmpty { lastIslandUpdate = Date.distantPast; lastIslandHeading = -999 }
         let now = Date(); let dh = abs(heading - lastIslandHeading); let wrapped = min(dh, 360 - dh)
-        if !force && now.timeIntervalSince(lastIslandUpdate) < 0.5 && wrapped < 1 { return }
-        if !force && now.timeIntervalSince(lastIslandUpdate) < 0.5 { return }
+        let minInterval = MapNavigationManager.shared.navigating ? 1.0 : 0.5
+        if !force && now.timeIntervalSince(lastIslandUpdate) < minInterval { return }
+        if !force && MapNavigationManager.shared.navigating && wrapped < 3 && now.timeIntervalSince(lastIslandUpdate) < 2 { return }
         if !force { let q = UserDefaults.standard.string(forKey: "quake.island") ?? ""; let qc = UserDefaults.standard.double(forKey: "quake.end") - now.timeIntervalSince1970; if !q.isEmpty && qc > 1 && UserDefaults.standard.string(forKey: "quake.alerted") == q { return } }
         lastIslandUpdate = now; lastIslandHeading = heading
         if #available(iOS 16.2, *) {
@@ -8043,7 +8237,7 @@ struct CV7: View {
         let idx = Int((age / synodic * 8).rounded()) % 8
         return (fmt(rise), fmt(rise + 745), lang.lang == .zh ? namesZh[idx] : namesEn[idx])
     }
-    func fq7() { guard let url = URL(string: NCVault.s(16314)) else { return }; URLSession.shared.dataTask(with: url) { data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }; var items: [String] = []; for i in 1...20 { if let it = obj["No\(i)"] as? [String: Any], let loc = it["location"] as? String, let mag = it["magnitude"] as? String, let time = it["time"] as? String { items.append("\(loc)  \(mag)级\n\(time)") } }; DispatchQueue.main.async { quakeItems = items; if quakeAlert, compass.latitude != 0, let first = obj["No1"] as? [String: Any], let la = Double(first["latitude"] as? String ?? ""), let lo = Double(first["longitude"] as? String ?? ""), let loc = first["location"] as? String, let mag = first["magnitude"] as? String { let dLat = (la - compass.latitude) * 111; let dLon = (lo - compass.longitude) * 96; let dist = Int((dLat*dLat + dLon*dLon).squareRoot()); if dist < 1000 { quakeCountdown = max(0, Int(Double(dist) / 3.5)); quakeAlertText = "\(loc) \(mag)级 距你\(dist)公里"; UserDefaults.standard.set(quakeAlertText, forKey: "quake.island"); UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + Double(quakeCountdown), forKey: "quake.end"); showQuakeAlert = true; MapNavigationManager.shared.stopSpeakingForQuake() } } }; if let u2 = URL(string: NCVault.s(16315)) { URLSession.shared.dataTask(with: u2) { d2, _, _ in guard let d2 = d2, let o2 = try? JSONSerialization.jsonObject(with: d2) as? [String: Any], let feats = o2["features"] as? [[String: Any]] else { return }; var extra: [String] = []; for f in feats.prefix(10) { if let props = f["properties"] as? [String: Any], let place = props["place"] as? String, let mag = props["mag"] as? Double { extra.append("\(place)  \(mag)级") } }; DispatchQueue.main.async { quakeItems = items + extra; UserDefaults.standard.set(quakeItems, forKey: "quakeHistory") } }.resume() } }.resume() }
+    func fq7() { guard let url = URL(string: NCVault.s(16314)) else { return }; URLSession.shared.dataTask(with: url) { data, _, _ in guard let data = data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }; var items: [String] = []; for i in 1...20 { if let it = obj["No\(i)"] as? [String: Any], let loc = it["location"] as? String, let mag = it["magnitude"] as? String, let time = it["time"] as? String { items.append("\(loc)  \(mag)级\n\(time)") } }; DispatchQueue.main.async { quakeItems = items; if quakeAlert, compass.latitude != 0, let first = obj["No1"] as? [String: Any], let la = Double(first["latitude"] as? String ?? ""), let lo = Double(first["longitude"] as? String ?? ""), let loc = first["location"] as? String, let mag = first["magnitude"] as? String { let dLat = (la - compass.latitude) * 111; let dLon = (lo - compass.longitude) * 96; let dist = Int((dLat*dLat + dLon*dLon).squareRoot()); if dist < 1000 { quakeCountdown = max(0, Int(Double(dist) / 3.5)); quakeAlertText = "\(loc) \(mag)级 距你\(dist)公里"; UserDefaults.standard.set(quakeAlertText, forKey: "quake.island"); UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + Double(quakeCountdown), forKey: "quake.end"); UserDefaults.standard.removeObject(forKey: "quake.alerted"); showQuakeAlert = true; CM7.shared.pushIsland(force: true); MapNavigationManager.shared.stopSpeakingForQuake() } } }; if let u2 = URL(string: NCVault.s(16315)) { URLSession.shared.dataTask(with: u2) { d2, _, _ in guard let d2 = d2, let o2 = try? JSONSerialization.jsonObject(with: d2) as? [String: Any], let feats = o2["features"] as? [[String: Any]] else { return }; var extra: [String] = []; for f in feats.prefix(10) { if let props = f["properties"] as? [String: Any], let place = props["place"] as? String, let mag = props["mag"] as? Double { extra.append("\(place)  \(mag)级") } }; DispatchQueue.main.async { quakeItems = items + extra; UserDefaults.standard.set(quakeItems, forKey: "quakeHistory") } }.resume() } }.resume() }
     private var wt7: String { lang.lang == .zh ? compass.weatherText : compass.weatherText.replacingOccurrences(of: "多云", with: "Cloudy") }
     private var wd7: String { let base = lang.lang == .zh ? compass.weatherDetail : compass.weatherDetail.replacingOccurrences(of: "湿度", with: "Humidity").replacingOccurrences(of: "降水量", with: "Rain"); let aqi = compass.aqi >= 0 ? (lang.lang == .zh ? "\n空气质量 \(Int(compass.aqi.rounded()))" : "\nAQI \(Int(compass.aqi.rounded()))") : ""; let uv = compass.uvIndex >= 0 ? (lang.lang == .zh ? "\n紫外线 \(Int(compass.uvIndex.rounded()))" : "\nUV \(Int(compass.uvIndex.rounded()))") : ""; let feels = compass.feelsLike > -900 ? (lang.lang == .zh ? "\n体感温度 \(Int(compass.feelsLike.rounded()))°" : "\nFeels like \(Int(compass.feelsLike.rounded()))°") : ""; let vis = compass.visibilityKm >= 0 ? (lang.lang == .zh ? "\n能见度 \(String(format: "%.1f", compass.visibilityKm))公里" : "\nVisibility \(String(format: "%.1f", compass.visibilityKm)) km") : ""; return base + aqi + uv + feels + vis }
     private var direction: String {
@@ -8057,7 +8251,40 @@ struct CV7: View {
             LinearGradient(colors: [Color(red: 0.35, green: 0.60, blue: 1.0), Color(red: 0.0, green: 0.28, blue: 0.85)], startPoint:.top, endPoint:.bottom).ignoresSafeArea()
             ScrollView {
             VStack(spacing: 10) {
-                HStack(alignment: .top) { Text(lang.lang == .zh ? "指南针" : "Compass").font(.largeTitle.bold()).foregroundColor(.white); Spacer(); VStack(alignment: .leading, spacing: 6) { HStack { Text(lang.lang == .zh ? "模拟" : "Test").font(.system(size: 16, weight: .semibold)).opacity(0); Text(lang.lang == .zh ? "地震预警" : "Quake Alert").font(.system(size: 15, weight: .semibold)).foregroundColor(.white).frame(width: 78, alignment: .leading); Toggle("", isOn: Binding(get: { quakeAlert }, set: { value in if value { quakeAlert = true } else { showQuakeOffWarning = true } })).labelsHidden().tint(.red).scaleEffect(0.75) }; HStack { Button(lang.lang == .zh ? "模拟" : "Test") { quakeCountdown = 20; UserDefaults.standard.set("四川雅安 5.3级 距你320公里", forKey: "quake.island"); UserDefaults.standard.set(20, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + 20, forKey: "quake.end"); showQuakeAlert = true; MapNavigationManager.shared.stopSpeakingForQuake(); for i in 1...20 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i)) { guard showQuakeAlert else { return }; quakeCountdown = 20 - i; UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play() } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error) } }; quakeAlertText = "四川雅安 5.3级 距你320公里 \(quakeCountdown)秒后到达 请远离玻璃和高处物品" }.font(.system(size: 16, weight: .semibold)).foregroundColor(.yellow); Button { showQuakes = true; fq7() } label: { HStack { Text(lang.lang == .zh ? "地震信息" : "Quakes").font(.system(size: 15, weight: .semibold)).foregroundColor(.white).frame(width: 78, alignment: .leading); Image(systemName: "chevron.right").font(.system(size: 13, weight: .bold)).foregroundColor(.white.opacity(0.75)) } }; HStack { Text(lang.lang == .zh ? "模拟" : "Test").font(.system(size: 16, weight: .semibold)).opacity(0); Button { emergencyContacts = UserDefaults.standard.stringArray(forKey: "quake.emergencyContacts") ?? []; showEmergencyContacts = true } label: { HStack { Text(lang.lang == .zh ? "紧急联系人" : "Emergency").font(.system(size: 15, weight: .semibold)).foregroundColor(.white).frame(width: 78, alignment: .leading); if !emergencyContacts.isEmpty { Text("\(emergencyContacts.count)").font(.system(size: 13, weight: .bold)).foregroundColor(.red).padding(.horizontal, 7).padding(.vertical, 2).background(Capsule().fill(Color.white)) }; Image(systemName: "chevron.right").font(.system(size: 13, weight: .bold)).foregroundColor(.white.opacity(0.75)) } } } } }.padding(8).background(RoundedRectangle(cornerRadius: 16).fill(LinearGradient(colors: [Color(red: 0.85, green: 0.08, blue: 0.10), Color(red: 0.45, green: 0.02, blue: 0.05)], startPoint: .top, endPoint: .bottom))).overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.45), lineWidth: 1)).scaleEffect(0.92).offset(x: 10) }
+                HStack { Text(lang.lang == .zh ? "指南针" : "Compass").font(.largeTitle.bold()).foregroundColor(.white); Spacer() }
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 12) {
+                        Text(lang.lang == .zh ? "模拟" : "Test").font(.system(size: 17, weight: .semibold)).opacity(0)
+                        Text(lang.lang == .zh ? "地震预警" : "Quake Alert").font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
+                        Spacer()
+                        Toggle("", isOn: Binding(get: { quakeAlert }, set: { value in if value { quakeAlert = true } else { showQuakeOffWarning = true } })).labelsHidden().tint(.red)
+                    }
+                    HStack(spacing: 12) {
+                        Button(lang.lang == .zh ? "模拟" : "Test") { quakeCountdown = 20; UserDefaults.standard.set("四川雅安 5.3级 距你320公里", forKey: "quake.island"); UserDefaults.standard.set(20, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + 20, forKey: "quake.end"); UserDefaults.standard.removeObject(forKey: "quake.alerted"); showQuakeAlert = true; CM7.shared.pushIsland(force: true); MapNavigationManager.shared.stopSpeakingForQuake(); for i in 1...20 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i)) { guard showQuakeAlert else { return }; quakeCountdown = 20 - i; UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play(); CM7.shared.pushIsland(force: true) } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error) } }; quakeAlertText = "四川雅安 5.3级 距你320公里 \(quakeCountdown)秒后到达 请远离玻璃和高处物品" }.font(.system(size: 17, weight: .semibold)).foregroundColor(.yellow)
+                        Button { showQuakes = true; fq7() } label: {
+                            HStack(spacing: 8) {
+                                Text(lang.lang == .zh ? "地震信息" : "Quakes").font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.system(size: 14, weight: .bold)).foregroundColor(.white.opacity(0.8))
+                            }.contentShape(Rectangle())
+                        }
+                    }
+                    HStack(spacing: 12) {
+                        Text(lang.lang == .zh ? "模拟" : "Test").font(.system(size: 17, weight: .semibold)).opacity(0)
+                        Button { emergencyContacts = UserDefaults.standard.stringArray(forKey: "quake.emergencyContacts") ?? []; showEmergencyContacts = true } label: {
+                            HStack(spacing: 8) {
+                                Text(lang.lang == .zh ? "紧急联系人" : "Emergency").font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
+                                Spacer()
+                                if !emergencyContacts.isEmpty { Text("\(emergencyContacts.count)").font(.system(size: 14, weight: .bold)).foregroundColor(.red).frame(minWidth: 26, minHeight: 26).background(Circle().fill(Color.white)) }
+                                Image(systemName: "chevron.right").font(.system(size: 14, weight: .bold)).foregroundColor(.white.opacity(0.8))
+                            }.contentShape(Rectangle())
+                        }
+                    }
+                }
+                .padding(.horizontal, 18).padding(.vertical, 16)
+                .frame(maxWidth: .infinity)
+                .background(RoundedRectangle(cornerRadius: 22).fill(LinearGradient(colors: [Color(red: 0.85, green: 0.08, blue: 0.10), Color(red: 0.45, green: 0.02, blue: 0.05)], startPoint: .top, endPoint: .bottom)))
+                .overlay(RoundedRectangle(cornerRadius: 22).stroke(Color.white.opacity(0.45), lineWidth: 1))
                 ZStack {
                     Circle().fill(!tubeLevel && compass.tiltAngle < 0.5 ? Color.green.opacity(0.55) : Color.white.opacity(0.18)).frame(width: 110, height: 110).overlay(Circle().stroke(!tubeLevel && compass.tiltAngle < 0.5 ? Color.green : Color.white.opacity(0.9), lineWidth: 1.5))
                     Circle().stroke(!tubeLevel && compass.tiltAngle < 0.5 ? Color.green : Color.white.opacity(0.7), lineWidth: 1).frame(width: 56, height: 56)
@@ -8367,7 +8594,7 @@ struct ContentView: View {
     }
 
     private var speedBody: some View {
-        NavigationView {
+        Group {
             ScrollView {
                 LazyVStack(spacing: 10) {
                     HStack {
@@ -8426,7 +8653,6 @@ struct ContentView: View {
                 aboutSheet
             }
         }
-        .navigationViewStyle(.stack)
         .environment(\.locale, lang.locale)
         .onAppear {
             info.refresh()

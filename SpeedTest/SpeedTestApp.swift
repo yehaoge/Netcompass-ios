@@ -163,6 +163,9 @@ final class NavigationRoutePolyline: MKPolyline {}
 func gcj02Coordinate(_ coordinate: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
     let lat = coordinate.latitude, lon = coordinate.longitude
     if lon < 72.004 || lon > 137.8347 || lat < 0.8293 || lat > 55.8271 { return coordinate }
+    if lat > 22.13 && lat < 22.57 && lon > 113.83 && lon < 114.45 { return coordinate }
+    if lat > 22.10 && lat < 22.23 && lon > 113.52 && lon < 113.60 { return coordinate }
+    if lat > 21.80 && lat < 25.40 && lon > 119.90 && lon < 122.10 { return coordinate }
     let a = 6378245.0, ee = 0.00669342162296594323
     func transformLat(_ x: Double, _ y: Double) -> Double {
         var ret = -100 + 2 * x + 3 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * sqrt(abs(x))

@@ -844,7 +844,7 @@ struct MapPageView: View {
                             Button { if dictation.listening && dictationTarget == 0 { dictation.stop(finish: true) } else { startDictation(target: 0) } } label: { Image(systemName: "mic.fill").font(.headline).foregroundColor(dictation.listening && dictationTarget == 0 ? .white : .gray).frame(width: 34, height: 34).background(Circle().fill(dictation.listening && dictationTarget == 0 ? Color.blue : Color.clear)) }
                             .accessibilityLabel(zh ? "听写搜索" : "Dictate search")
                             if searchFocused || !query.isEmpty {
-                                Button { dictation.stop(finish: false); query = ""; results = []; searchFocused = false; sheetLevel = 1 } label: { Image(systemName: "xmark").font(.headline).foregroundColor(.black).frame(width: 38, height: 38).background(Circle().fill(Color.gray.opacity(0.14))) }
+                                Button { dictation.stop(finish: false); query = ""; searchResults = []; searchFocused = false; sheetLevel = 1 } label: { Image(systemName: "xmark").font(.headline).foregroundColor(.black).frame(width: 38, height: 38).background(Circle().fill(Color.gray.opacity(0.14))) }
                                 .accessibilityLabel(zh ? "关闭搜索" : "Close search")
                             }
                         }
@@ -8416,13 +8416,13 @@ struct CV7: View {
                 VStack(spacing: 4) {
                     Text(copiedCoords ? (lang.lang == .zh ? "已复制" : "Copied") : (lang.lang == .zh ? "经纬度坐标（点按复制）" : "Coordinates (tap to copy)")).foregroundColor(.white)
                     HStack {
-                        VStack { Text(compass.latitude >= 0 ? (lang.lang == .zh ? "北纬" : "N") : (lang.lang == .zh ? "南纬" : "S")).foregroundColor(.white); Text(String(format: "%.5f°", abs(compass.latitude))).bold().lineLimit(1).minimumScaleFactor(0.7).foregroundColor(.white) }.frame(maxWidth: .infinity)
-                        VStack { Text(compass.longitude >= 0 ? (lang.lang == .zh ? "东经" : "E") : (lang.lang == .zh ? "西经" : "W")).foregroundColor(.white); Text(String(format: "%.5f°", abs(compass.longitude))).bold().lineLimit(1).minimumScaleFactor(0.7).foregroundColor(.white) }.frame(maxWidth: .infinity)
+                        VStack { Text(compass.latitude >= 0 ? (lang.lang == .zh ? "北纬" : "N") : (lang.lang == .zh ? "南纬" : "S")).foregroundColor(.white); Text(String(format: "%.5f°", abs(gcj02Coordinate(CLLocationCoordinate2D(latitude: compass.latitude, longitude: compass.longitude)).latitude))).bold().lineLimit(1).minimumScaleFactor(0.7).foregroundColor(.white) }.frame(maxWidth: .infinity)
+                        VStack { Text(compass.longitude >= 0 ? (lang.lang == .zh ? "东经" : "E") : (lang.lang == .zh ? "西经" : "W")).foregroundColor(.white); Text(String(format: "%.5f°", abs(gcj02Coordinate(CLLocationCoordinate2D(latitude: compass.latitude, longitude: compass.longitude)).longitude))).bold().lineLimit(1).minimumScaleFactor(0.7).foregroundColor(.white) }.frame(maxWidth: .infinity)
                     }
                 }.padding().liquidGlass(corner: 20)
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    UIPasteboard.general.string = String(format: "%.6f, %.6f", compass.latitude, compass.longitude)
+                    UIPasteboard.general.string = String(format: "%.6f, %.6f", gcj02Coordinate(CLLocationCoordinate2D(latitude: compass.latitude, longitude: compass.longitude)).latitude, gcj02Coordinate(CLLocationCoordinate2D(latitude: compass.latitude, longitude: compass.longitude)).longitude)
                     copiedCoords = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copiedCoords = false }
                 }

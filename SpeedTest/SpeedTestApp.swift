@@ -382,7 +382,7 @@ struct MapTapView: UIViewRepresentable {
     @Binding var pin: MapPin?
     var moveID: Int
     var onMark: (CLLocationCoordinate2D) -> Void
-    var onClear: () -> Void
+    var onClear: (CLLocationCoordinate2D) -> Void
     var onMove: () -> Void
     var mapMode: Int
     var route: MKRoute?
@@ -437,7 +437,7 @@ struct MapTapView: UIViewRepresentable {
     class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
         var parent: MapTapView; var lastMoveID = 0; var lastNavigating = false; var lastRecenterID = 0; var lastOverviewID = 0; init(_ parent: MapTapView) { self.parent = parent }
         @objc func longPressed(_ gesture: UILongPressGestureRecognizer) { if gesture.state != .ended { return }; guard let map = gesture.view as? MKMapView else { return }; parent.onMark(map.convert(gesture.location(in: map), toCoordinateFrom: map)) }
-        @objc func singleTapped(_ gesture: UITapGestureRecognizer) { if !parent.navigating { parent.onClear() } }
+        @objc func singleTapped(_ gesture: UITapGestureRecognizer) { if !parent.navigating, let map = gesture.view as? MKMapView { parent.onClear(map.convert(gesture.location(in: map), toCoordinateFrom: map)) } }
         @objc func userMovedMap(_ gesture: UIGestureRecognizer) { if gesture.state == .began, parent.navigating, let map = gesture.view as? MKMapView { map.setUserTrackingMode(.none, animated: false) } }
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) { parent.onMove() }
@@ -446,7 +446,7 @@ struct MapTapView: UIViewRepresentable {
             if annotation is MKUserLocation { return nil }
             let id = "pin"; var view = mapView.dequeueReusableAnnotationView(withIdentifier: id) as? MKMarkerAnnotationView
             if view == nil { view = MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: id) }
-            view?.annotation = annotation; view?.markerTintColor = .systemRed; view?.glyphImage = UIImage(systemName: "mappin"); return view
+            view?.annotation = annotation; view?.markerTintColor = .systemRed; view?.glyphImage = UIImage(systemName: "mappin"); view?.displayPriority = .required; return view
         }
     }
 }
@@ -622,6 +622,9 @@ struct MapPageView: View {
     @State private var workPlace = UserDefaults.standard.string(forKey: "mapWorkPlace") ?? ""
     @State private var pinnedPlaces: [String] = UserDefaults.standard.stringArray(forKey: "mapPinnedPlaces") ?? []
     @State private var showAddPlace = false
+    @State private var addMode = 0
+    @State private var homeDriveText = ""
+    @State private var workDriveText = ""
     @State private var addQuery = ""
     @State private var addResults: [MapSearchResult] = []
     @FocusState private var addFocused: Bool
@@ -641,6 +644,8 @@ struct MapPageView: View {
     @State private var placeDriveText = ""
     @State private var placeWalkText = ""
     @State private var toastText = ""
+    @State private var markedDetail = false
+    @State private var movePinMode = false
     @State private var sheetDragOffset = CGSize.zero
     private var mapModeIconName: String { ["map.fill", "car.fill", "tram.fill", "globe"][min(3, max(0, mapMode))] }
     private let locationManager = CLLocationManager()
@@ -649,13 +654,13 @@ struct MapPageView: View {
     private var mapLandscape: Bool { verticalSizeClass == .compact }
     var body: some View {
         ZStack(alignment: .top) {
-            MapTapView(region: $region, pin: $pin, moveID: moveID, onMark: { c in showHistory = false; sheetLevel = 1; markPin(c) }, onClear: { showHistory = false; sheetLevel = 0; clearPin() }, onMove: { if showHistory { showHistory = false } }, mapMode: mapMode, route: navManager.route ?? route, trackSegments: trackRecorder.segments, navigating: navManager.navigating, recenterID: navRecenterID, overviewID: navOverviewID)
+            MapTapView(region: $region, pin: $pin, moveID: moveID, onMark: { c in showHistory = false; movePinMode = false; markPin(c, openDetail: true) }, onClear: { c in if movePinMode { movePinMode = false; markPin(c, openDetail: true) } else if selectedPlace == nil { showHistory = false; sheetLevel = 0; clearPin() } }, onMove: { if showHistory { showHistory = false } }, mapMode: mapMode, route: navManager.route ?? route, trackSegments: trackRecorder.segments, navigating: navManager.navigating, recenterID: navRecenterID, overviewID: navOverviewID)
             .ignoresSafeArea()
-            if !navManager.navigating && !navManager.arrived {
+            if !navManager.navigating && !navManager.arrived && selectedPlace == nil {
             VStack(spacing: 12) {
                 VStack(spacing: 14) {
                     VStack(spacing: 10) {
-                        Capsule().fill(Color.gray.opacity(0.45)).frame(width: mapLandscape ? 5 : 52, height: mapLandscape ? 52 : 5).frame(maxWidth: .infinity, alignment: mapLandscape ? .trailing : .center)
+                        Capsule().fill(Color.gray.opacity(0.45)).frame(width: 52, height: 5).frame(maxWidth: .infinity, alignment: .center)
                         HStack(spacing: 10) {
                             Image(systemName: "magnifyingglass").foregroundColor(.gray)
                             TextField(zh ? "搜索地点或经纬度" : "Search place or coordinates", text: $query, onCommit: { search(); searchFocused = false; sheetLevel = 1 })
@@ -675,20 +680,15 @@ struct MapPageView: View {
                         .overlay(Capsule().stroke(Color.white.opacity(0.55), lineWidth: 1))
                     }
                     .contentShape(Rectangle())
-                    .gesture(DragGesture().onChanged { value in
-                        sheetDragOffset = CGSize(width: max(-90, min(90, value.translation.width)), height: max(-90, min(90, value.translation.height)))
-                    }.onEnded { value in
-                        sheetDragOffset = .zero
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            if mapLandscape {
-                                if value.translation.width > 45 { sheetLevel = min(2, sheetLevel + 1) }
-                                else if value.translation.width < -45 { sheetLevel = max(0, sheetLevel - 1); searchFocused = false }
-                            } else if value.translation.height < -45 { sheetLevel = min(2, sheetLevel + 1) }
+                    .gesture(DragGesture(minimumDistance: 12).onEnded { value in
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+                            if value.translation.height < -35 || (mapLandscape && value.translation.width > 45) { sheetLevel = min(2, sheetLevel + 1) }
+                            else if mapLandscape && value.translation.width < -45 { sheetLevel = max(0, sheetLevel - 1); searchFocused = false }
                             else if value.translation.height > 45 { sheetLevel = max(0, sheetLevel - 1); searchFocused = false }
                         }
                     })
                     if sheetLevel > 0 || searchFocused {
-                        ScrollView(showsIndicators: false) {
+                        ScrollView(showsIndicators: mapLandscape) {
                             VStack(alignment: .leading, spacing: 18) {
                                 if searchFocused {
                                     if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -702,7 +702,7 @@ struct MapPageView: View {
                                                             Image(systemName: item.name.contains("站") ? "tram.fill" : (item.name.contains("学校") || item.name.contains("学院") ? "graduationcap.fill" : "mappin.circle.fill")).font(.system(size: 30)).foregroundColor(item.name.contains("站") ? .blue : .red).frame(width: 42, height: 42).background(Circle().fill(Color.gray.opacity(0.10)))
                                                             VStack(alignment: .leading, spacing: 3) {
                                                                 Text(item.name).font(.headline).foregroundColor(.primary).lineLimit(1)
-                                                                if !item.subtitle.isEmpty { Text(item.subtitle).font(.subheadline).foregroundColor(.gray).lineLimit(1) }
+                                                                Text(markedDetail ? (zh ? "距离：\(placeDistanceText(encodePlace(item)))" : "Distance: \(placeDistanceText(encodePlace(item)))") : item.subtitle).font(.subheadline).foregroundColor(.gray).lineLimit(1)
                                                             }
                                                             Spacer()
                                                         }
@@ -781,22 +781,22 @@ struct MapPageView: View {
                                     Text(zh ? "地点" : "Places").font(.title3.bold())
                                     ScrollView(.horizontal, showsIndicators: false) {
                                     HStack(alignment: .top, spacing: 18) {
-                                        Button { tapSavedPlace(isHome: false) } label: {
-                                            VStack(spacing: 8) {
-                                                Image(systemName: "briefcase.fill").font(.system(size: 34)).foregroundColor(.blue).frame(width: 82, height: 82).background(Circle().fill(Color.blue.opacity(0.14)))
-                                                Text(workPlace.isEmpty ? (zh ? "工作" : "Work") : savedPlaceName(workPlace)).font(.headline).foregroundColor(.primary).lineLimit(1).frame(width: 92)
-                                                Text(workPlace.isEmpty ? (zh ? "添加" : "Add") : placeDistanceText(workPlace)).font(.caption).foregroundColor(workPlace.isEmpty ? .blue : .gray).lineLimit(1)
-                                            }
-                                        }
-                                        .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in saveSavedPlace(isHome: false) })
                                         Button { tapSavedPlace(isHome: true) } label: {
                                             VStack(spacing: 8) {
-                                                Image(systemName: "house.fill").font(.system(size: 38)).foregroundColor(.white).frame(width: 92, height: 92).background(Circle().fill(Color(red: 0.05, green: 0.65, blue: 0.85)))
-                                                Text(homePlace.isEmpty ? (zh ? "家" : "Home") : savedPlaceName(homePlace)).font(.headline).foregroundColor(.primary).lineLimit(1).frame(width: 92)
-                                                Text(homePlace.isEmpty ? (zh ? "添加" : "Add") : placeDistanceText(homePlace)).font(.caption).foregroundColor(homePlace.isEmpty ? .blue : .gray).lineLimit(1)
+                                                Image(systemName: "house.fill").font(.system(size: 40)).foregroundColor(homePlace.isEmpty ? .blue : .white).frame(width: 92, height: 92).background(Circle().fill(homePlace.isEmpty ? Color.blue.opacity(0.14) : Color(red: 0.05, green: 0.65, blue: 0.85)))
+                                                Text(zh ? "家" : "Home").font(.headline).foregroundColor(.primary).lineLimit(1).frame(width: 92)
+                                                Text(homePlace.isEmpty ? (zh ? "添加" : "Add") : (homeDriveText.isEmpty ? placeDistanceText(homePlace) : homeDriveText)).font(.caption).foregroundColor(homePlace.isEmpty ? .blue : .gray).lineLimit(1)
                                             }
                                         }
-                                        .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in saveSavedPlace(isHome: true) })
+                                        .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in openAddPlace(mode: 1) })
+                                        Button { tapSavedPlace(isHome: false) } label: {
+                                            VStack(spacing: 8) {
+                                                Image(systemName: "briefcase.fill").font(.system(size: 38)).foregroundColor(workPlace.isEmpty ? .blue : .white).frame(width: 92, height: 92).background(Circle().fill(workPlace.isEmpty ? Color.blue.opacity(0.14) : Color.brown))
+                                                Text(zh ? "工作" : "Work").font(.headline).foregroundColor(.primary).lineLimit(1).frame(width: 92)
+                                                Text(workPlace.isEmpty ? (zh ? "添加" : "Add") : (workDriveText.isEmpty ? placeDistanceText(workPlace) : workDriveText)).font(.caption).foregroundColor(workPlace.isEmpty ? .blue : .gray).lineLimit(1)
+                                            }
+                                        }
+                                        .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in openAddPlace(mode: 2) })
                                         if !schoolPlace.isEmpty {
                                             Button { tapPinnedPlace(schoolPlace) } label: {
                                                 VStack(spacing: 8) {
@@ -817,7 +817,7 @@ struct MapPageView: View {
                                             }
                                             .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in pinnedPlaces.removeAll { $0 == item }; UserDefaults.standard.set(pinnedPlaces, forKey: "mapPinnedPlaces") })
                                         }
-                                        Button { showAddPlace = true; addQuery = ""; addResults = []; DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { addFocused = true } } label: {
+                                        Button { openAddPlace(mode: 0) } label: {
                                             VStack(spacing: 8) {
                                                 Image(systemName: "plus").font(.system(size: 36, weight: .semibold)).foregroundColor(.blue).frame(width: 82, height: 82).background(Circle().fill(Color.blue.opacity(0.10)))
                                                 Text(zh ? "添加" : "Add").font(.headline).foregroundColor(.primary)
@@ -827,6 +827,7 @@ struct MapPageView: View {
                                     }
                                     .padding(.vertical, 2)
                                     }
+                                    .frame(height: 132)
                                     HStack { Text(zh ? "最近搜索" : "Recent searches").font(.title3.bold()); Spacer(); if !searchHistory.isEmpty { Button(zh ? "清空" : "Clear") { searchHistory = []; UserDefaults.standard.removeObject(forKey: "mapSearchHistory") }.foregroundColor(.red) } }
                                     if searchHistory.isEmpty {
                                         Text(zh ? "暂无记录，搜索后会显示在这里" : "No history yet").foregroundColor(.gray)
@@ -899,23 +900,25 @@ struct MapPageView: View {
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.bottom, 6)
+                            .padding(.bottom, 28)
                         }
-                        .frame(height: mapLandscape ? nil : (searchFocused ? 520 : (sheetLevel == 2 ? 620 : 370)))
-                        .frame(maxHeight: mapLandscape ? .infinity : nil)
+                        .frame(maxHeight: .infinity)
+                        .clipped()
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(mapLandscape ? 14 : 16)
-                .background(RoundedRectangle(cornerRadius: 36).fill(LinearGradient(colors: [Color.white.opacity(0.82), Color(red: 0.88, green: 0.96, blue: 0.92).opacity(0.78), Color(red: 0.86, green: 0.93, blue: 1).opacity(0.72)], startPoint: .topLeading, endPoint: .bottomTrailing)))
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 36))
-                .shadow(color: Color.black.opacity(0.14), radius: 18, x: 0, y: 6)
-                .offset(x: mapLandscape ? sheetDragOffset.width : 0, y: mapLandscape ? 0 : sheetDragOffset.height)
                 .frame(maxWidth: mapLandscape ? 390 : .infinity, alignment: .leading)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: mapLandscape ? .bottomLeading : .bottom)
+                .frame(height: mapLandscape ? (sheetLevel == 0 && !searchFocused ? 104 : nil) : (searchFocused ? 600 : (sheetLevel == 2 ? 700 : (sheetLevel == 1 ? 450 : 104))), alignment: .top)
+                .frame(maxHeight: mapLandscape && (sheetLevel > 0 || searchFocused) ? .infinity : nil, alignment: .top)
+                .background(RoundedRectangle(cornerRadius: 36).fill(LinearGradient(colors: [Color.white.opacity(0.88), Color(red: 0.88, green: 0.96, blue: 0.92).opacity(0.84), Color(red: 0.86, green: 0.93, blue: 1).opacity(0.80)], startPoint: .topLeading, endPoint: .bottomTrailing)))
+                .clipShape(RoundedRectangle(cornerRadius: 36))
+                .compositingGroup()
+                .shadow(color: Color.black.opacity(0.14), radius: 18, x: 0, y: 6)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: mapLandscape ? (sheetLevel == 0 && !searchFocused ? .bottomLeading : .leading) : .bottom)
             }
             .padding(.horizontal, 12).padding(.top, mapLandscape ? 8 : 10).padding(.bottom, mapLandscape ? 8 : 12)
-            .animation(.easeInOut(duration: 0.25), value: sheetLevel)
+            .animation(.spring(response: 0.32, dampingFraction: 0.88), value: sheetLevel)
             .onChange(of: searchFocused) { focused in if focused { sheetLevel = 2; showHistory = true } else { showHistory = false } }
             .onChange(of: query) { _ in if searchFocused { searchLive() } }
             if !compass.weatherText.isEmpty {
@@ -934,7 +937,9 @@ struct MapPageView: View {
                 .allowsHitTesting(false)
             }
             Group {
-                if mapLandscape {
+                if selectedPlace != nil {
+                    EmptyView()
+                } else if mapLandscape {
                     HStack(spacing: 0) {
                         Button { showModes = true } label: { Image(systemName: mapModeIconName).font(.system(size: 24, weight: .semibold)).foregroundColor(.black).frame(width: 58, height: 54) }
                         .accessibilityLabel(zh ? "地图模式" : "Map mode")
@@ -964,20 +969,24 @@ struct MapPageView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             ZStack {
                                 VStack(spacing: 2) {
-                                    Text(item.name).font(.title3.bold()).foregroundColor(.black).lineLimit(1)
+                                    Text(markedDetail ? (zh ? "已标记位置" : "Marked location") : item.name).font(.title3.bold()).foregroundColor(.black).lineLimit(1)
                                     if !item.subtitle.isEmpty { Text(item.subtitle).font(.subheadline).foregroundColor(.gray).lineLimit(1) }
                                 }
                                 HStack {
                                     Button { message = item.name + "\n" + item.subtitle + "\n" + String(format: "%.6f, %.6f", item.latitude, item.longitude); showShare = true } label: { Image(systemName: "square.and.arrow.up").font(.headline).foregroundColor(.black).frame(width: 48, height: 48).background(Circle().fill(Color.white.opacity(0.92))).shadow(color: Color.black.opacity(0.10), radius: 8, x: 0, y: 3) }
                                     .accessibilityLabel(zh ? "共享" : "Share")
                                     Spacer()
-                                    Button { selectedPlace = nil } label: { Image(systemName: "xmark").font(.headline).foregroundColor(.black).frame(width: 48, height: 48).background(Circle().fill(Color.white.opacity(0.92))).shadow(color: Color.black.opacity(0.10), radius: 8, x: 0, y: 3) }
+                                    Button { selectedPlace = nil; markedDetail = false } label: { Image(systemName: "xmark").font(.headline).foregroundColor(.black).frame(width: 48, height: 48).background(Circle().fill(Color.white.opacity(0.92))).shadow(color: Color.black.opacity(0.10), radius: 8, x: 0, y: 3) }
                                     .accessibilityLabel(zh ? "关闭" : "Close")
                                 }
                             }
                             HStack(spacing: 12) {
                                 Button { navTransport = 0; showNavigation = true } label: { Label(placeDriveText.isEmpty ? (zh ? "驾车" : "Drive") : placeDriveText, systemImage: "car.fill").font(.headline).foregroundColor(.white).frame(maxWidth: .infinity).padding(.vertical, 15).background(RoundedRectangle(cornerRadius: 26).fill(Color.blue)) }
-                                Button { navTransport = 1; showNavigation = true } label: { Label(placeWalkText.isEmpty ? (zh ? "步行" : "Walk") : placeWalkText, systemImage: "figure.walk").font(.headline).foregroundColor(.blue).frame(maxWidth: .infinity).padding(.vertical, 15).background(RoundedRectangle(cornerRadius: 26).fill(Color.blue.opacity(0.12))) }
+                                if markedDetail {
+                                    Button { selectedPlace = nil; markedDetail = false; movePinMode = true; sheetLevel = 0; showToast(zh ? "点地图移动标记" : "Tap the map to move the pin") } label: { Label(zh ? "移动" : "Move", systemImage: "mappin.and.ellipse").font(.headline).foregroundColor(.blue).frame(maxWidth: .infinity).padding(.vertical, 15).background(RoundedRectangle(cornerRadius: 26).fill(Color.blue.opacity(0.12))) }
+                                } else {
+                                    Button { navTransport = 1; showNavigation = true } label: { Label(placeWalkText.isEmpty ? (zh ? "步行" : "Walk") : placeWalkText, systemImage: "figure.walk").font(.headline).foregroundColor(.blue).frame(maxWidth: .infinity).padding(.vertical, 15).background(RoundedRectangle(cornerRadius: 26).fill(Color.blue.opacity(0.12))) }
+                                }
                             }
                             HStack(spacing: 10) {
                                 VStack(spacing: 3) { Text(zh ? "距离" : "Distance").font(.caption).foregroundColor(.gray); Text(placeDistanceText(encodePlace(item))).font(.headline).foregroundColor(.black).lineLimit(1) }.frame(maxWidth: .infinity)
@@ -995,8 +1004,11 @@ struct MapPageView: View {
                                 Text(zh ? "详细信息" : "Details").font(.headline).foregroundColor(.black)
                                 HStack { Text(zh ? "位置" : "Location").foregroundColor(.gray); Spacer(); Text(item.subtitle.isEmpty ? item.name : item.subtitle).foregroundColor(.black).lineLimit(2).multilineTextAlignment(.trailing) }
                                 HStack { Text(zh ? "坐标" : "Coordinates").foregroundColor(.gray); Spacer(); Text(String(format: "%.6f, %.6f", item.latitude, item.longitude)).foregroundColor(.black) }
-                                Button { message = item.name + "\n" + item.subtitle; showShare = true } label: { Label(zh ? "报告问题" : "Report an issue", systemImage: "exclamationmark.bubble").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 13).background(RoundedRectangle(cornerRadius: 22).fill(Color.blue.opacity(0.12))) }
+                                Button { message = item.name + "\n" + item.subtitle; showShare = true } label: { Label(markedDetail ? (zh ? "报告信息缺失" : "Report missing info") : (zh ? "报告问题" : "Report an issue"), systemImage: "exclamationmark.bubble").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 13).background(RoundedRectangle(cornerRadius: 22).fill(Color.blue.opacity(0.12))) }
                                 Button { addPinnedPlace(item); showToast(zh ? "已置顶" : "Pinned") } label: { Label(zh ? "置顶" : "Pin", systemImage: "pin.fill").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 13).background(RoundedRectangle(cornerRadius: 22).fill(Color.blue.opacity(0.12))) }
+                                if markedDetail {
+                                    Button { clearPin(); selectedPlace = nil; markedDetail = false; sheetLevel = 0; showToast(zh ? "已移除标记" : "Pin removed") } label: { Label(zh ? "移除" : "Remove", systemImage: "trash.fill").font(.headline).foregroundColor(.red).frame(maxWidth: .infinity).padding(.vertical, 13).background(RoundedRectangle(cornerRadius: 22).fill(Color.red.opacity(0.10))) }
+                                }
                             }
                             .padding(14).background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.72)))
                             Spacer().frame(height: 74)
@@ -1005,7 +1017,7 @@ struct MapPageView: View {
                         .padding(18)
                     }
                     HStack(spacing: 26) {
-                        Button { addToSelection = 0; showAddToPlace = true } label: { Image(systemName: "checkmark").font(.title3.bold()).foregroundColor(.black).frame(width: 52, height: 52) }
+                        Button { addToSelection = 0; showAddToPlace = true } label: { Image(systemName: markedDetail ? "plus" : "checkmark").font(.title3.bold()).foregroundColor(.black).frame(width: 52, height: 52) }
                         .accessibilityLabel(zh ? "添加到地点" : "Add to places")
                         Button { toggleCommonGuide(item) } label: { Image(systemName: commonGuide.contains(encodePlace(item)) ? "star.fill" : "star").font(.title3).foregroundColor(commonGuide.contains(encodePlace(item)) ? .black : .gray).frame(width: 52, height: 52) }
                         .accessibilityLabel(zh ? "常用" : "Favorites")
@@ -1095,7 +1107,7 @@ struct MapPageView: View {
             if showAddPlace && !navManager.navigating && !navManager.arrived {
                 VStack(alignment: .leading, spacing: 16) {
                     ZStack {
-                        Text(zh ? "添加置顶" : "Pin a Place").font(.headline).foregroundColor(.black)
+                        Text(zh ? (addMode == 1 ? "设置家庭地址" : (addMode == 2 ? "设置工作地址" : "添加置顶")) : (addMode == 1 ? "Set home address" : (addMode == 2 ? "Set work address" : "Pin a Place"))).font(.headline).foregroundColor(.black)
                         HStack {
                             Spacer()
                             Button { dictation.stop(finish: false); showAddPlace = false; addFocused = false } label: { Image(systemName: "checkmark").font(.headline.bold()).foregroundColor(.white).frame(width: 52, height: 52).background(Circle().fill(Color.blue)) }
@@ -1119,7 +1131,7 @@ struct MapPageView: View {
                     .overlay(Capsule().stroke(Color.gray.opacity(0.18), lineWidth: 1))
                     .onChange(of: addQuery) { _ in searchAddPlaces() }
                     if addQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text(zh ? "建议" : "Suggestions").font(.subheadline).foregroundColor(.gray)
+                        Text(zh ? (addMode > 0 ? "Siri 建议" : "建议") : (addMode > 0 ? "Siri Suggestions" : "Suggestions")).font(.subheadline).foregroundColor(.gray)
                         HStack(spacing: 14) {
                             Image(systemName: "tram.fill").foregroundColor(.white).frame(width: 44, height: 44).background(Circle().fill(Color.blue))
                             VStack(alignment: .leading, spacing: 3) {
@@ -1145,7 +1157,7 @@ struct MapPageView: View {
                                             if !item.subtitle.isEmpty { Text(item.subtitle).font(.subheadline).foregroundColor(.gray).lineLimit(2) }
                                         }
                                         Spacer()
-                                        Button { selectedAddResult = item; detailLabel = item.name; detailType = 0; addToContactCard = true } label: {
+                                        Button { selectedAddResult = item; detailLabel = addMode == 1 ? (zh ? "家" : "Home") : (addMode == 2 ? (zh ? "工作" : "Work") : item.name); detailType = addMode; addToContactCard = true } label: {
                                             Image(systemName: isPinned(item) ? "pin.fill" : "pin").font(.title3).foregroundColor(.blue).frame(width: 48, height: 48)
                                         }
                                         .accessibilityLabel(zh ? "置顶 \(item.name)" : "Pin \(item.name)")
@@ -1517,7 +1529,7 @@ struct MapPageView: View {
         .animation(.easeInOut(duration: 0.25), value: showNavPanel)
         .animation(.easeInOut(duration: 0.25), value: dictation.listening)
         .onDisappear { dictation.stop(finish: false) }
-        .onAppear { locationManager.requestWhenInUseAuthorization(); locateMe() }
+        .onAppear { locationManager.requestWhenInUseAuthorization(); locateMe(); DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { refreshSavedDriveTimes() } }
         .sheet(isPresented: $showShare) { ActivityView(items: [navManager.navigating || navManager.arrived ? String(format: zh ? "预计到达时间：%@，目的地：%@" : "Estimated arrival: %@, destination: %@", DateFormatter.localizedString(from: Date().addingTimeInterval(navManager.remainingTime), dateStyle: .none, timeStyle: .short), navManager.destinationName) : (message.isEmpty ? query : message)]) }
     }
 
@@ -1573,15 +1585,25 @@ struct MapPageView: View {
             let c = CLLocationCoordinate2D(latitude: lat, longitude: lon)
             sheetLevel = 1; markPin(c); moveID += 1; region = MKCoordinateRegion(center: c, span: MKCoordinateSpan(latitudeDelta: 0.03, longitudeDelta: 0.03)); return
         }
-        saveSavedPlace(isHome: isHome)
+        openAddPlace(mode: isHome ? 1 : 2)
     }
-    func saveSavedPlace(isHome: Bool) {
-        guard let pin = pin else { message = zh ? "先标记地点，再点家或工作保存" : "Mark a place first, then tap Home or Work to save it"; sheetLevel = 1; return }
-        let name = pinPlace.isEmpty ? query : pinPlace
-        let saved = "\(pin.coordinate.latitude)|\(pin.coordinate.longitude)|\(name)"
-        if isHome { homePlace = saved; UserDefaults.standard.set(saved, forKey: "mapHomePlace") } else { workPlace = saved; UserDefaults.standard.set(saved, forKey: "mapWorkPlace") }
-        message = zh ? (isHome ? "家地址已保存" : "工作地址已保存") : "Saved"
-        sheetLevel = 1
+    func openAddPlace(mode: Int) {
+        addMode = mode; showAddPlace = true; addQuery = ""; addResults = []
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { addFocused = true }
+    }
+    func refreshSavedDriveTimes() {
+        for isHome in [true, false] {
+            let value = isHome ? homePlace : workPlace
+            let parts = value.split(separator: "|")
+            guard parts.count >= 2, let lat = Double(parts[0]), let lon = Double(parts[1]), let loc = locationManager.location else { continue }
+            let req = MKDirections.Request(); req.source = MKMapItem(placemark: MKPlacemark(coordinate: loc.coordinate)); req.destination = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon))); req.transportType = .automobile
+            MKDirections(request: req).calculateETA { resp, _ in
+                guard let resp = resp else { return }
+                let mins = Int((resp.expectedTravelTime / 60).rounded())
+                let text = zh ? (mins >= 60 ? "\(mins / 60) 小时\(mins % 60) 分钟" : "\(mins) 分钟") : (mins >= 60 ? "\(mins / 60)h \(mins % 60)m" : "\(mins) min")
+                DispatchQueue.main.async { if isHome { homeDriveText = text } else { workDriveText = text } }
+            }
+        }
     }
     func markMyLocation() {
         guard let loc = locationManager.location else { message = zh ? "还没拿到你的位置" : "Location not available yet"; sheetLevel = 1; return }
@@ -1612,7 +1634,7 @@ struct MapPageView: View {
             message = zh ? "已添加置顶" : "Pinned"
         }
         if !favorites.contains(name) { favorites.insert(name, at: 0); UserDefaults.standard.set(favorites, forKey: "mapFavorites") }
-        selectedAddResult = nil; showAddPlace = false; addFocused = false; sheetLevel = 1
+        selectedAddResult = nil; showAddPlace = false; addFocused = false; sheetLevel = 1; refreshSavedDriveTimes()
     }
     func isPinned(_ item: MapSearchResult) -> Bool { pinnedPlaces.contains { savedPlaceName($0) == item.name } }
     func addPinnedPlace(_ item: MapSearchResult) {
@@ -1637,14 +1659,14 @@ struct MapPageView: View {
         toastText = text
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { if toastText == text { toastText = "" } }
     }
-    func openPlace(_ item: MapSearchResult) {
+    func openPlace(_ item: MapSearchResult, moveMap: Bool = true) {
+        markedDetail = false
         selectedPlace = item
         searchFocused = false; sheetLevel = 1
         pin = MapPin(coordinate: CLLocationCoordinate2D(latitude: item.latitude, longitude: item.longitude))
         pinPlace = item.name
         message = item.name + "\n" + String(format: "%.6f, %.6f", item.latitude, item.longitude)
-        moveID += 1
-        region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: item.latitude, longitude: item.longitude), span: MKCoordinateSpan(latitudeDelta: 0.08, longitudeDelta: 0.08))
+        if moveMap { moveID += 1; region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: item.latitude, longitude: item.longitude), span: MKCoordinateSpan(latitudeDelta: 0.08, longitudeDelta: 0.08)) }
         lastViewed = encodePlace(item); UserDefaults.standard.set(lastViewed, forKey: "mapLastViewed")
         let notes = UserDefaults.standard.dictionary(forKey: "mapPlaceNotes") as? [String: String] ?? [:]
         placeNote = notes[encodePlace(item)] ?? ""
@@ -1737,7 +1759,7 @@ struct MapPageView: View {
     }
     func makeRoute() { guard let pin = pin, let loc = locationManager.location else { routeText = zh ? "先标记地点" : "Mark a place first"; return }; let req = MKDirections.Request(); req.source = MKMapItem(placemark: MKPlacemark(coordinate: loc.coordinate)); req.destination = MKMapItem(placemark: MKPlacemark(coordinate: pin.coordinate)); req.transportType = .automobile; MKDirections(request: req).calculate { resp, _ in DispatchQueue.main.async { if let r = resp?.routes.first { route = r; routeText = String(format: zh ? "距离 %.1f 公里 · 开车约 %d 分钟" : "%.1f km · %d min drive", r.distance / 1000, Int(r.expectedTravelTime / 60)) } else { routeText = zh ? "没找到路线" : "No route" } } } }
     func saveFavorite() { let name = pinPlace.isEmpty ? query : pinPlace; if name.isEmpty { return }; if !favorites.contains(name) { favorites.insert(name, at: 0); UserDefaults.standard.set(favorites, forKey: "mapFavorites") } }
-    func markPin(_ c: CLLocationCoordinate2D) {
+    func markPin(_ c: CLLocationCoordinate2D, openDetail: Bool = false) {
         pin = MapPin(coordinate: c); pinPlace = zh ? "正在查找位置…" : "Finding place…"
         message = String(format: "%.6f, %.6f", c.latitude, c.longitude)
         CLGeocoder().reverseGeocodeLocation(CLLocation(latitude: c.latitude, longitude: c.longitude)) { places, _ in
@@ -1748,7 +1770,15 @@ struct MapPageView: View {
                     pinPlace = unique.joined(separator: zh ? "" : ", ")
                 } else { pinPlace = zh ? "未知位置" : "Unknown place" }
                 message = pinPlace + "\n" + String(format: "%.6f, %.6f", c.latitude, c.longitude)
+                if openDetail {
+                    let item = MapSearchResult(name: zh ? "已标记位置" : "Marked location", subtitle: pinPlace, latitude: c.latitude, longitude: c.longitude)
+                    openPlace(item, moveMap: false); markedDetail = true; sheetLevel = 0
+                }
             }
+        }
+        if openDetail {
+            let item = MapSearchResult(name: zh ? "已标记位置" : "Marked location", subtitle: String(format: "%.6f, %.6f", c.latitude, c.longitude), latitude: c.latitude, longitude: c.longitude)
+            openPlace(item, moveMap: false); markedDetail = true; sheetLevel = 0
         }
     }
     func clearPin() { if pin != nil { pin = nil; pinPlace = ""; message = "" } }

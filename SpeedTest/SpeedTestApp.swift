@@ -843,8 +843,8 @@ struct MapPageView: View {
                                 .autocapitalization(.none).disableAutocorrection(true)
                             Button { if dictation.listening && dictationTarget == 0 { dictation.stop(finish: true) } else { startDictation(target: 0) } } label: { Image(systemName: "mic.fill").font(.headline).foregroundColor(dictation.listening && dictationTarget == 0 ? .white : .gray).frame(width: 34, height: 34).background(Circle().fill(dictation.listening && dictationTarget == 0 ? Color.blue : Color.clear)) }
                             .accessibilityLabel(zh ? "听写搜索" : "Dictate search")
-                            if searchFocused {
-                                Button { dictation.stop(finish: false); searchFocused = false; sheetLevel = 1 } label: { Image(systemName: "xmark").font(.headline).foregroundColor(.black).frame(width: 38, height: 38).background(Circle().fill(Color.gray.opacity(0.14))) }
+                            if searchFocused || !query.isEmpty {
+                                Button { dictation.stop(finish: false); query = ""; results = []; searchFocused = false; sheetLevel = 1 } label: { Image(systemName: "xmark").font(.headline).foregroundColor(.black).frame(width: 38, height: 38).background(Circle().fill(Color.gray.opacity(0.14))) }
                                 .accessibilityLabel(zh ? "关闭搜索" : "Close search")
                             }
                         }
@@ -967,14 +967,20 @@ struct MapPageView: View {
                                     }
                                     if let viewed = decodePlace(lastViewed) {
                                         Text(zh ? "Siri 建议" : "Siri Suggestions").font(.title3.bold())
-                                        Button { openPlace(viewed) } label: {
-                                            HStack(spacing: 12) {
-                                                Image(systemName: "mappin.circle.fill").font(.system(size: 34)).foregroundColor(.red)
-                                                VStack(alignment: .leading, spacing: 2) { Text(viewed.name).font(.headline).foregroundColor(.primary); Text(zh ? "最近查看" : "Recently viewed").font(.subheadline).foregroundColor(.gray) }
-                                                Spacer(); Image(systemName: "ellipsis").foregroundColor(.gray)
+                                        HStack(spacing: 12) {
+                                            Button { openPlace(viewed) } label: {
+                                                HStack(spacing: 12) {
+                                                    Image(systemName: "mappin.circle.fill").font(.system(size: 34)).foregroundColor(.red)
+                                                    VStack(alignment: .leading, spacing: 2) { Text(viewed.name).font(.headline).foregroundColor(.primary); Text(zh ? "最近查看" : "Recently viewed").font(.subheadline).foregroundColor(.gray) }
+                                                    Spacer()
+                                                }
                                             }
-                                            .padding(14).background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.92)))
+                                            Menu {
+                                                Button(role: .destructive) { lastViewed = ""; UserDefaults.standard.removeObject(forKey: "mapLastViewed"); showToast(zh ? "已删除建议" : "Suggestion deleted") } label: { Label(zh ? "删除建议" : "Delete suggestion", systemImage: "trash") }
+                                            } label: { Image(systemName: "ellipsis").foregroundColor(.gray).frame(width: 40, height: 40) }
                                         }
+                                        .padding(14).background(RoundedRectangle(cornerRadius: 24).fill(Color.white.opacity(0.92)))
+                                        .contextMenu { Button(role: .destructive) { lastViewed = ""; UserDefaults.standard.removeObject(forKey: "mapLastViewed") } label: { Label(zh ? "删除建议" : "Delete suggestion", systemImage: "trash") } }
                                     }
                                     Text(zh ? "地点" : "Places").font(.title3.bold())
                                     ScrollView(.horizontal, showsIndicators: false) {
@@ -986,7 +992,10 @@ struct MapPageView: View {
                                                 Text(homePlace.isEmpty ? (zh ? "添加" : "Add") : (homeDriveText.isEmpty ? placeDistanceText(homePlace) : homeDriveText)).font(.caption).foregroundColor(homePlace.isEmpty ? .blue : .gray).lineLimit(1)
                                             }
                                         }
-                                        .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in openAddPlace(mode: 1) })
+                                        .contextMenu {
+                                            Button { openAddPlace(mode: 1) } label: { Label(zh ? "编辑详细信息" : "Edit details", systemImage: "info.circle") }
+                                            if !homePlace.isEmpty { Button(role: .destructive) { homePlace = ""; homeDriveText = ""; UserDefaults.standard.removeObject(forKey: "mapHomePlace"); showToast(zh ? "已取消置顶" : "Unpinned") } label: { Label(zh ? "取消置顶" : "Unpin", systemImage: "pin.slash") } }
+                                        }
                                         Button { tapSavedPlace(isHome: false) } label: {
                                             VStack(spacing: 8) {
                                                 Image(systemName: "briefcase.fill").font(.system(size: 38)).foregroundColor(workPlace.isEmpty ? .blue : .white).frame(width: 92, height: 92).background(Circle().fill(workPlace.isEmpty ? Color.blue.opacity(0.14) : Color.brown))
@@ -994,7 +1003,10 @@ struct MapPageView: View {
                                                 Text(workPlace.isEmpty ? (zh ? "添加" : "Add") : (workDriveText.isEmpty ? placeDistanceText(workPlace) : workDriveText)).font(.caption).foregroundColor(workPlace.isEmpty ? .blue : .gray).lineLimit(1)
                                             }
                                         }
-                                        .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in openAddPlace(mode: 2) })
+                                        .contextMenu {
+                                            Button { openAddPlace(mode: 2) } label: { Label(zh ? "编辑详细信息" : "Edit details", systemImage: "info.circle") }
+                                            if !workPlace.isEmpty { Button(role: .destructive) { workPlace = ""; workDriveText = ""; UserDefaults.standard.removeObject(forKey: "mapWorkPlace"); showToast(zh ? "已取消置顶" : "Unpinned") } label: { Label(zh ? "取消置顶" : "Unpin", systemImage: "pin.slash") } }
+                                        }
                                         if !schoolPlace.isEmpty {
                                             Button { tapPinnedPlace(schoolPlace) } label: {
                                                 VStack(spacing: 8) {
@@ -1013,7 +1025,9 @@ struct MapPageView: View {
                                                     Text(placeDistanceText(item)).font(.caption).foregroundColor(.gray)
                                                 }
                                             }
-                                            .simultaneousGesture(LongPressGesture(minimumDuration: 0.6).onEnded { _ in pinnedPlaces.removeAll { $0 == item }; UserDefaults.standard.set(pinnedPlaces, forKey: "mapPinnedPlaces") })
+                                            .contextMenu {
+                                                Button(role: .destructive) { pinnedPlaces.removeAll { $0 == item }; UserDefaults.standard.set(pinnedPlaces, forKey: "mapPinnedPlaces"); showToast(zh ? "已取消置顶" : "Unpinned") } label: { Label(zh ? "取消置顶" : "Unpin", systemImage: "pin.slash") }
+                                            }
                                         }
                                         Button { openAddPlace(mode: 0) } label: {
                                             VStack(spacing: 8) {
@@ -1113,10 +1127,15 @@ struct MapPageView: View {
                                         if !favorites.isEmpty {
                                             VStack(spacing: 0) {
                                                 ForEach(favorites, id: \.self) { item in
-                                                    Button { query = item; sheetLevel = 1; search() } label: {
-                                                        HStack(spacing: 12) { Image(systemName: "star.circle.fill").font(.system(size: 30)).foregroundColor(.orange); Text(item).font(.headline).foregroundColor(.primary); Spacer(); Image(systemName: "chevron.right").foregroundColor(.gray) }
-                                                        .padding(.vertical, 10)
+                                                    HStack(spacing: 12) {
+                                                        Button { query = item; sheetLevel = 1; search() } label: {
+                                                            HStack(spacing: 12) { Image(systemName: "star.circle.fill").font(.system(size: 30)).foregroundColor(.orange); Text(item).font(.headline).foregroundColor(.primary); Spacer() }
+                                                        }
+                                                        Button { favorites.removeAll { $0 == item }; UserDefaults.standard.set(favorites, forKey: "mapFavorites"); setGuidePlaces("common", guidePlaces("common").filter { savedPlaceName($0) != item }); showToast(zh ? "已删除" : "Deleted") } label: { Image(systemName: "trash").foregroundColor(.red).frame(width: 36, height: 36) }
+                                                        Image(systemName: "chevron.right").foregroundColor(.gray)
                                                     }
+                                                    .padding(.vertical, 10)
+                                                    .contextMenu { Button(role: .destructive) { favorites.removeAll { $0 == item }; UserDefaults.standard.set(favorites, forKey: "mapFavorites"); setGuidePlaces("common", guidePlaces("common").filter { savedPlaceName($0) != item }) } label: { Label(zh ? "删除" : "Delete", systemImage: "trash") } }
                                                     if item != favorites.last { Divider().padding(.leading, 42) }
                                                 }
                                             }
@@ -1143,14 +1162,13 @@ struct MapPageView: View {
                 .frame(maxWidth: mapLandscape ? 390 : .infinity, alignment: .leading)
                 .frame(height: mapLandscape ? (sheetLevel == 0 && !searchFocused ? 104 : nil) : (sheetDragHeight ?? (searchFocused ? 600 : (sheetLevel == 2 ? 700 : (sheetLevel == 1 ? 450 : 104)))), alignment: .top)
                 .frame(maxHeight: mapLandscape && (sheetLevel > 0 || searchFocused) ? .infinity : nil, alignment: .top)
-                .background(RoundedRectangle(cornerRadius: 36).fill(LinearGradient(colors: [Color.white.opacity(0.96), Color(red: 0.92, green: 0.97, blue: 0.95).opacity(0.95), Color(red: 0.90, green: 0.95, blue: 1).opacity(0.94)], startPoint: .topLeading, endPoint: .bottomTrailing)))
+                .background(RoundedRectangle(cornerRadius: 36).fill(Color(red: 0.96, green: 0.98, blue: 0.99)))
                 .clipShape(RoundedRectangle(cornerRadius: 36))
-                .compositingGroup()
                 .shadow(color: Color.black.opacity(0.14), radius: 18, x: 0, y: 6)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: mapLandscape ? (sheetLevel == 0 && !searchFocused ? .bottomLeading : .leading) : .bottom)
             }
             .padding(.horizontal, 12).padding(.top, mapLandscape ? 8 : 10).padding(.bottom, mapLandscape ? 8 : 12)
-            .animation(.spring(response: 0.38, dampingFraction: 0.86), value: sheetLevel)
+            .animation(mapLandscape ? nil : .spring(response: 0.38, dampingFraction: 0.86), value: sheetLevel)
             .onChange(of: searchFocused) { focused in if focused { sheetLevel = 2; showHistory = true } else { showHistory = false } }
             .onChange(of: query) { _ in if searchFocused { searchLive() } }
             if !compass.weatherText.isEmpty {
@@ -1199,10 +1217,10 @@ struct MapPageView: View {
                 ZStack(alignment: .bottom) {
                     ScrollView(showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 14) {
-                            ZStack {
+                            ZStack(alignment: .top) {
                                 VStack(spacing: 2) {
                                     Text(markedDetail ? (zh ? "已标记位置" : "Marked location") : item.name).font(.title3.bold()).foregroundColor(.black).lineLimit(1)
-                                    if !item.subtitle.isEmpty { Text(item.subtitle).font(.subheadline).foregroundColor(.gray).lineLimit(1) }
+                                    if !item.subtitle.isEmpty { Text(item.subtitle).font(.subheadline).foregroundColor(.gray).lineLimit(1).padding(.horizontal, 56) }
                                 }
                                 HStack {
                                     Button { message = item.name + "\n" + item.subtitle + "\n" + String(format: "%.6f, %.6f", item.latitude, item.longitude); showShare = true } label: { Image(systemName: "square.and.arrow.up").font(.headline).foregroundColor(.black).frame(width: 48, height: 48).background(Circle().fill(Color.white.opacity(0.92))).shadow(color: Color.black.opacity(0.10), radius: 8, x: 0, y: 3) }
@@ -1385,7 +1403,7 @@ struct MapPageView: View {
                         } else {
                         ScrollView(showsIndicators: false) {
                             VStack(spacing: 14) {
-                                ZStack {
+                                ZStack(alignment: .top) {
                                     VStack(spacing: 8) {
                                         Image(systemName: guideDetailKey == "common" ? "star.fill" : "book.closed.fill").font(.system(size: 64)).foregroundColor(guideDetailKey == "common" ? .orange : .gray).frame(width: 104, height: 104).background(RoundedRectangle(cornerRadius: 26).fill(guideDetailKey == "common" ? Color.yellow.opacity(0.22) : Color.gray.opacity(0.12)))
                                         Text(guideDisplayName(guideDetailKey)).font(.title3.bold()).foregroundColor(.black)
@@ -8251,29 +8269,31 @@ struct CV7: View {
             LinearGradient(colors: [Color(red: 0.35, green: 0.60, blue: 1.0), Color(red: 0.0, green: 0.28, blue: 0.85)], startPoint:.top, endPoint:.bottom).ignoresSafeArea()
             ScrollView {
             VStack(spacing: 10) {
-                HStack { Text(lang.lang == .zh ? "指南针" : "Compass").font(.largeTitle.bold()).foregroundColor(.white); Spacer() }
-                VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 10) {
+                    Text(lang.lang == .zh ? "指南针" : "Compass").font(.largeTitle.bold()).foregroundColor(.white)
+                    Spacer(minLength: 0)
+                VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 12) {
-                        Text(lang.lang == .zh ? "模拟" : "Test").font(.system(size: 17, weight: .semibold)).opacity(0)
-                        Text(lang.lang == .zh ? "地震预警" : "Quake Alert").font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
+                        Text(lang.lang == .zh ? "模拟" : "Test").font(.system(size: 13, weight: .semibold)).opacity(0)
+                        Text(lang.lang == .zh ? "地震预警" : "Quake Alert").font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
                         Spacer()
-                        Toggle("", isOn: Binding(get: { quakeAlert }, set: { value in if value { quakeAlert = true } else { showQuakeOffWarning = true } })).labelsHidden().tint(.red)
+                        Toggle("", isOn: Binding(get: { quakeAlert }, set: { value in if value { quakeAlert = true } else { showQuakeOffWarning = true } })).labelsHidden().tint(.red).scaleEffect(0.8)
                     }
                     HStack(spacing: 12) {
-                        Button(lang.lang == .zh ? "模拟" : "Test") { quakeCountdown = 20; UserDefaults.standard.set("四川雅安 5.3级 距你320公里", forKey: "quake.island"); UserDefaults.standard.set(20, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + 20, forKey: "quake.end"); UserDefaults.standard.removeObject(forKey: "quake.alerted"); showQuakeAlert = true; CM7.shared.pushIsland(force: true); MapNavigationManager.shared.stopSpeakingForQuake(); for i in 1...20 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i)) { guard showQuakeAlert else { return }; quakeCountdown = 20 - i; UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play(); CM7.shared.pushIsland(force: true) } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error) } }; quakeAlertText = "四川雅安 5.3级 距你320公里 \(quakeCountdown)秒后到达 请远离玻璃和高处物品" }.font(.system(size: 17, weight: .semibold)).foregroundColor(.yellow)
+                        Button(lang.lang == .zh ? "模拟" : "Test") { quakeCountdown = 20; UserDefaults.standard.set("四川雅安 5.3级 距你320公里", forKey: "quake.island"); UserDefaults.standard.set(20, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + 20, forKey: "quake.end"); UserDefaults.standard.removeObject(forKey: "quake.alerted"); showQuakeAlert = true; CM7.shared.pushIsland(force: true); MapNavigationManager.shared.stopSpeakingForQuake(); for i in 1...20 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i)) { guard showQuakeAlert else { return }; quakeCountdown = 20 - i; UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play(); CM7.shared.pushIsland(force: true) } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error) } }; quakeAlertText = "四川雅安 5.3级 距你320公里 \(quakeCountdown)秒后到达 请远离玻璃和高处物品" }.font(.system(size: 13, weight: .semibold)).foregroundColor(.yellow)
                         Button { showQuakes = true; fq7() } label: {
                             HStack(spacing: 8) {
-                                Text(lang.lang == .zh ? "地震信息" : "Quakes").font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
+                                Text(lang.lang == .zh ? "地震信息" : "Quakes").font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
                                 Spacer()
                                 Image(systemName: "chevron.right").font(.system(size: 14, weight: .bold)).foregroundColor(.white.opacity(0.8))
                             }.contentShape(Rectangle())
                         }
                     }
                     HStack(spacing: 12) {
-                        Text(lang.lang == .zh ? "模拟" : "Test").font(.system(size: 17, weight: .semibold)).opacity(0)
+                        Text(lang.lang == .zh ? "模拟" : "Test").font(.system(size: 13, weight: .semibold)).opacity(0)
                         Button { emergencyContacts = UserDefaults.standard.stringArray(forKey: "quake.emergencyContacts") ?? []; showEmergencyContacts = true } label: {
                             HStack(spacing: 8) {
-                                Text(lang.lang == .zh ? "紧急联系人" : "Emergency").font(.system(size: 17, weight: .semibold)).foregroundColor(.white)
+                                Text(lang.lang == .zh ? "紧急联系人" : "Emergency").font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
                                 Spacer()
                                 if !emergencyContacts.isEmpty { Text("\(emergencyContacts.count)").font(.system(size: 14, weight: .bold)).foregroundColor(.red).frame(minWidth: 26, minHeight: 26).background(Circle().fill(Color.white)) }
                                 Image(systemName: "chevron.right").font(.system(size: 14, weight: .bold)).foregroundColor(.white.opacity(0.8))
@@ -8281,10 +8301,11 @@ struct CV7: View {
                         }
                     }
                 }
-                .padding(.horizontal, 18).padding(.vertical, 16)
-                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .frame(width: 214)
                 .background(RoundedRectangle(cornerRadius: 22).fill(LinearGradient(colors: [Color(red: 0.85, green: 0.08, blue: 0.10), Color(red: 0.45, green: 0.02, blue: 0.05)], startPoint: .top, endPoint: .bottom)))
                 .overlay(RoundedRectangle(cornerRadius: 22).stroke(Color.white.opacity(0.45), lineWidth: 1))
+                }
                 ZStack {
                     Circle().fill(!tubeLevel && compass.tiltAngle < 0.5 ? Color.green.opacity(0.55) : Color.white.opacity(0.18)).frame(width: 110, height: 110).overlay(Circle().stroke(!tubeLevel && compass.tiltAngle < 0.5 ? Color.green : Color.white.opacity(0.9), lineWidth: 1.5))
                     Circle().stroke(!tubeLevel && compass.tiltAngle < 0.5 ? Color.green : Color.white.opacity(0.7), lineWidth: 1).frame(width: 56, height: 56)

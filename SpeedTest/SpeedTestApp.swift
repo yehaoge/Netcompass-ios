@@ -8346,15 +8346,15 @@ struct CV7: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         Text(lang.lang == .zh ? "模拟" : "Test").font(.system(size: 15, weight: .semibold)).opacity(0)
-                        Text(lang.lang == .zh ? "地震预警" : "Quake Alert").font(.system(size: 15, weight: .semibold)).foregroundColor(.white).lineLimit(1).fixedSize(horizontal: true, vertical: false).offset(x: 6)
+                        Text(lang.lang == .zh ? "地震预警" : "Quake Alert").font(.system(size: 15, weight: .semibold)).foregroundColor(.white).lineLimit(1).fixedSize(horizontal: true, vertical: false).offset(x: 0)
                         Spacer()
                         Toggle("", isOn: Binding(get: { quakeAlert }, set: { value in if value { quakeAlert = true } else { showQuakeOffWarning = true } })).labelsHidden().tint(.red).scaleEffect(1.0)
                     }
                     HStack(spacing: 6) {
-                        Button(lang.lang == .zh ? "模拟" : "Test") { QuakeSound.shared.stop(); quakeCountdown = 20; UserDefaults.standard.set("四川雅安 5.3级 距你320公里", forKey: "quake.island"); UserDefaults.standard.set(20, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + 20, forKey: "quake.end"); UserDefaults.standard.removeObject(forKey: "quake.alerted"); showQuakeAlert = true; CM7.shared.pushIsland(force: true); MapNavigationManager.shared.stopSpeakingForQuake(); for i in 1...20 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i)) { guard showQuakeAlert else { return }; quakeCountdown = 20 - i; UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play(); CM7.shared.pushIsland(force: true) } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlaySystemSound(4095); AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error); UIImpactFeedbackGenerator(style: .heavy).impactOccurred() } }; quakeAlertText = "四川雅安 5.3级 距你320公里 \(quakeCountdown)秒后到达 地震避险要点：勿慌乱、先躲避、后撤离、找空间、保护头、忌电梯" }.font(.system(size: 15, weight: .semibold)).foregroundColor(.yellow).offset(x: -6)
+                        Button(lang.lang == .zh ? "模拟" : "Test") { QuakeSound.shared.stop(); quakeCountdown = 20; UserDefaults.standard.set("四川雅安 5.3级 距你320公里", forKey: "quake.island"); UserDefaults.standard.set(20, forKey: "quake.countdown"); UserDefaults.standard.set(Date().timeIntervalSince1970 + 20, forKey: "quake.end"); UserDefaults.standard.removeObject(forKey: "quake.alerted"); showQuakeAlert = true; CM7.shared.pushIsland(force: true); MapNavigationManager.shared.stopSpeakingForQuake(); for i in 1...20 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i)) { guard showQuakeAlert else { return }; quakeCountdown = 20 - i; UserDefaults.standard.set(quakeCountdown, forKey: "quake.countdown"); if quakeCountdown == 0 { QuakeSound.shared.play(); CM7.shared.pushIsland(force: true) } else { AudioServicesPlaySystemSound(1057) }; AudioServicesPlaySystemSound(4095); AudioServicesPlayAlertSound(kSystemSoundID_Vibrate); UINotificationFeedbackGenerator().notificationOccurred(.error); UIImpactFeedbackGenerator(style: .heavy).impactOccurred() } }; quakeAlertText = "四川雅安 5.3级 距你320公里 \(quakeCountdown)秒后到达 地震避险要点：勿慌乱、先躲避、后撤离、找空间、保护头、忌电梯" }.font(.system(size: 15, weight: .semibold)).foregroundColor(.yellow).offset(x: 0)
                         Button { showQuakes = true; fq7() } label: {
                             HStack(spacing: 8) {
-                                Text(lang.lang == .zh ? "地震信息" : "Quakes").font(.system(size: 15, weight: .semibold)).foregroundColor(.white).offset(x: -6)
+                                Text(lang.lang == .zh ? "地震信息" : "Quakes").font(.system(size: 15, weight: .semibold)).foregroundColor(.white).offset(x: 0)
                                 Spacer()
                                 Image(systemName: "chevron.right").font(.system(size: 14, weight: .bold)).foregroundColor(.white.opacity(0.8))
                             }.contentShape(Rectangle())
@@ -8364,7 +8364,7 @@ struct CV7: View {
                         Text(lang.lang == .zh ? "模拟" : "Test").font(.system(size: 15, weight: .semibold)).opacity(0)
                         Button { emergencyContacts = UserDefaults.standard.stringArray(forKey: "quake.emergencyContacts") ?? []; showEmergencyContacts = true } label: {
                             HStack(spacing: 8) {
-                                Text(lang.lang == .zh ? "紧急联系人" : "Emergency").font(.system(size: 15, weight: .semibold)).foregroundColor(.white).offset(x: -6)
+                                Text(lang.lang == .zh ? "紧急联系人" : "Emergency").font(.system(size: 15, weight: .semibold)).foregroundColor(.white).offset(x: 0)
                                 Spacer()
                                 if !emergencyContacts.isEmpty { Text("\(emergencyContacts.count)").font(.system(size: 14, weight: .bold)).foregroundColor(.red).frame(minWidth: 26, minHeight: 26).background(Circle().fill(Color.white)) }
                                 Image(systemName: "chevron.right").font(.system(size: 14, weight: .bold)).foregroundColor(.white.opacity(0.8))
